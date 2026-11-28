@@ -1,0 +1,252 @@
+/* Host unit tests for main/detector.c  (run by GitHub Actions before the firmware build) */
+#include <stdio.h>
+#include <string.h>
+#include "detector.h"
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK(cond) do { g_checks++; if (!(cond)) { g_fail++; \
+    printf("FAIL  %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static const uint8_t AP1[6] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60};
+static const uint8_t AP2[6] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x61};
+static const uint8_t AP3[6] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x62};
+static const uint8_t CLI[6] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01};
+static const uint8_t BC[6]  = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+static int mk(uint8_t *b, uint8_t fc0, uint8_t fc1, const uint8_t *a1, const uint8_t *a2,
+              const uint8_t *a3, unsigned seq, unsigned reason)
+{
+    memset(b, 0, 64);
+    b[0] = fc0; b[1] = fc1;
+    memcpy(b + 4, a1, 6); memcpy(b + 10, a2, 6); memcpy(b + 16, a3, 6);
+    unsigned sc = (seq & 0xFFFu) << 4;
+    b[22] = (uint8_t)(sc & 0xFF); b[23] = (uint8_t)(sc >> 8);
+    b[24] = (uint8_t)(reason & 0xFF); b[25] = (uint8_t)(reason >> 8);
+    return 26;
+}
+static int deauth(detector_t *d, const uint8_t *src, const uint8_t *bssid, const uint8_t *dst,
+                  int8_t rssi, uint8_t ch, uint32_t t, unsigned seq, unsigned reason)
+{
+    uint8_t f[64]; int n = mk(f, 0xC0, 0x00, dst, src, bssid, seq, reason);
+    return det_on_frame(d, f, n, rssi, ch, t);
+}
+static int disassoc(detector_t *d, const uint8_t *src, const uint8_t *bssid, const uint8_t *dst,
+                    int8_t rssi, uint8_t ch, uint32_t t)
+{
+    uint8_t f[64]; int n = mk(f, 0xA0, 0x00, dst, src, bssid, 1, 8);
+    return det_on_frame(d, f, n, rssi, ch, t);
+}
+static void beacon(detector_t *d, const uint8_t *ap, int8_t rssi, uint8_t ch, uint32_t t, unsigned seq)
+{
+    uint8_t f[64]; int n = mk(f, 0x80, 0x00, BC, ap, ap, seq, 0);
+    det_on_frame(d, f, n, rssi, ch, t);
+}
+static void baseline(detector_t *d, const uint8_t *ap, int8_t rssi, uint8_t ch)
+{
+    for (int i = 0; i < 5; i++) beacon(d, ap, rssi, ch, 100u + (uint32_t)i * 100u, 100u + (unsigned)i);
+}
+
+static void test_frame_types(void)
+{
+    detector_t d; det_init(&d, 1);
+    CHECK(deauth(&d, AP1, AP1, BC, -60, 6, 1000, 1, 7) == 1);      /* 0xC0 deauth   */
+    CHECK(disassoc(&d, AP1, AP1, BC, -60, 6, 1001) == 1);          /* 0xA0 disassoc */
+    CHECK(d.total_deauth == 1 && d.total_disassoc == 1);
+    uint8_t f[64]; int n;
+    const uint8_t other[] = {0xB0, 0xD0, 0x40, 0x50, 0x00, 0x20}; /* auth, action, probe req/resp, assoc req */
+    for (unsigned i = 0; i < sizeof(other); i++) {
+        n = mk(f, other[i], 0, BC, AP1, AP1, 1, 1);
+        CHECK(det_on_frame(&d, f, n, -60, 6, 1002) == 0);
+    }
+    n = mk(f, 0x08, 0, BC, AP1, AP1, 1, 1);                        /* data frame    */
+    CHECK(det_on_frame(&d, f, n, -60, 6, 1003) == 0);
+    n = mk(f, 0xC1, 0, BC, AP1, AP1, 1, 1);                        /* bad version   */
+    CHECK(det_on_frame(&d, f, n, -60, 6, 1004) == 0);
+    n = mk(f, 0xC0, 0, BC, AP1, AP1, 1, 1);
+    CHECK(det_on_frame(&d, f, 25, -60, 6, 1005) == 0);             /* too short     */
+    CHECK(det_on_frame(&d, f, n, -60, 0, 1006) == 0);              /* bad channel   */
+    CHECK(det_on_frame(&d, f, n, -60, 14, 1007) == 0);
+    CHECK(d.total_deauth == 1 && d.total_disassoc == 1);
+}
+
+static void test_protected(void)
+{
+    detector_t d; det_init(&d, 1);
+    uint8_t f[64]; int n = mk(f, 0xC0, 0x40, BC, AP1, AP1, 1, 7);  /* Protected bit */
+    for (int i = 0; i < 20; i++) CHECK(det_on_frame(&d, f, n, -50, 6, 1000u + (uint32_t)i * 10u) == 0);
+    CHECK(d.total_protected == 20 && d.total_deauth == 0 && !d.atk.active && d.ev_count == 0);
+}
+
+static void test_flood_and_end(void)
+{
+    detector_t d; det_init(&d, 7);
+    for (int i = 0; i < 7; i++) deauth(&d, AP1, AP1, BC, -55, 6, 1000u + (uint32_t)i * 50u, 5, 7);
+    CHECK(!d.atk.active && d.ev_count == 0);                       /* 7 frames: below threshold */
+    deauth(&d, AP1, AP1, BC, -55, 6, 1350, 5, 7);                  /* 8th frame in window       */
+    CHECK(d.atk.active && d.atk.channel == 6 && d.ev_count == 1);
+    for (int i = 0; i < 2; i++) deauth(&d, AP1, AP1, BC, -55, 6, 1400u + (uint32_t)i * 50u, 5, 7);
+    det_event_t e; CHECK(det_get_event(&d, 0, &e));
+    CHECK(e.type == DET_EV_DEAUTH && e.channel == 6 && e.frames == 10 && e.ongoing == 1);
+    CHECK(e.reason == 7 && (e.flags & DET_FLAG_BROADCAST) && memcmp(e.src, AP1, 6) == 0);
+    CHECK(e.rssi_avg == -55 && e.rssi_min == -55 && e.rssi_max == -55 && e.boot == 7);
+    det_tick(&d, 2000, 0);
+    CHECK(d.atk.active);                                           /* only 0.5 s quiet */
+    det_tick(&d, 1450u + DET_END_QUIET_MS + 10u, 0);
+    CHECK(!d.atk.active);
+    CHECK(det_get_event(&d, 0, &e) && e.ongoing == 0 && e.duration_ms == 450);
+    CHECK(det_take_dirty(&d) == 1 && det_take_dirty(&d) == 0);
+}
+
+static void test_trickle_and_hold(void)
+{
+    detector_t d; det_init(&d, 1);
+    for (int i = 0; i < 10; i++) deauth(&d, AP1, AP1, CLI, -60, 6, 1000u + (uint32_t)i * 2000u, 1, 1);
+    CHECK(!d.atk.active && d.ev_count == 0);                       /* slow kicks are normal */
+    detector_t h; det_init(&h, 1);
+    deauth(&h, AP1, AP1, BC, -60, 6, 1000, 1, 1);
+    CHECK(!det_wants_hold(&h, 6, 1010));                           /* 1 frame: no hold      */
+    deauth(&h, AP1, AP1, BC, -60, 6, 1100, 1, 1);
+    CHECK(det_wants_hold(&h, 6, 1200));
+    CHECK(!det_wants_hold(&h, 5, 1200));
+    CHECK(!det_wants_hold(&h, 6, 3000));                           /* quiet again           */
+    CHECK(!det_wants_hold(&h, 0, 1200) && !det_wants_hold(&h, 14, 1200));
+}
+
+static int flood(detector_t *d, const uint8_t *src, const uint8_t *bssid, int8_t rssi,
+                 unsigned seq, int n, uint32_t t0)
+{
+    int c = 0;
+    for (int i = 0; i < n; i++) c += deauth(d, src, bssid, BC, rssi, 6, t0 + (uint32_t)i * 20u, seq, 7);
+    return c;
+}
+
+static void test_spoof_fingerprint(void)
+{
+    detector_t d; det_init(&d, 1);                                 /* far attacker, forged AP MAC */
+    baseline(&d, AP1, -50, 6);
+    flood(&d, AP1, AP1, -80, 3000, 12, 600);
+    det_event_t e; CHECK(det_get_event(&d, 0, &e));
+    CHECK(e.checked_frames > 0 && e.spoof_frames == e.checked_frames);
+    CHECK(e.ap_rssi == -50 && e.rssi_avg == -80);
+
+    detector_t l; det_init(&l, 1);                                 /* looks like the real AP      */
+    baseline(&l, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&l, AP1, AP1, BC, -52, 6, 600u + (uint32_t)i * 20u, 105u + (unsigned)i, 7);
+    CHECK(det_get_event(&l, 0, &e));
+    CHECK(e.checked_frames > 0 && e.spoof_frames == 0);
+
+    detector_t s1; det_init(&s1, 1);                               /* moderate gap + odd seq      */
+    baseline(&s1, AP1, -50, 6);
+    flood(&s1, AP1, AP1, -60, 3000, 12, 600);
+    CHECK(det_get_event(&s1, 0, &e) && e.checked_frames > 0 && e.spoof_frames == e.checked_frames);
+    detector_t s2; det_init(&s2, 1);                               /* moderate gap + normal seq   */
+    baseline(&s2, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&s2, AP1, AP1, BC, -60, 6, 600u + (uint32_t)i * 20u, 106u + (unsigned)i, 7);
+    CHECK(det_get_event(&s2, 0, &e) && e.checked_frames > 0 && e.spoof_frames == 0);
+
+    detector_t s3; det_init(&s3, 1);                               /* RSSI alone: far, normal seq */
+    baseline(&s3, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&s3, AP1, AP1, BC, -80, 6, 600u + (uint32_t)i * 20u, 106u + (unsigned)i, 7);
+    CHECK(det_get_event(&s3, 0, &e) && e.checked_frames > 0 && e.spoof_frames == e.checked_frames);
+    detector_t s4; det_init(&s4, 1);                               /* gap 11 dB + normal seq: ok  */
+    baseline(&s4, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&s4, AP1, AP1, BC, -61, 6, 600u + (uint32_t)i * 20u, 106u + (unsigned)i, 7);
+    CHECK(det_get_event(&s4, 0, &e) && e.checked_frames > 0 && e.spoof_frames == 0);
+
+    detector_t c; det_init(&c, 1);                                 /* client-origin: no baseline  */
+    baseline(&c, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&c, CLI, AP1, AP1, -80, 6, 600u + (uint32_t)i * 20u, 9, 1);
+    CHECK(det_get_event(&c, 0, &e) && e.checked_frames == 0);
+
+    detector_t u; det_init(&u, 1);                                 /* AP never heard: no baseline */
+    flood(&u, AP2, AP2, -80, 5, 12, 600);
+    CHECK(det_get_event(&u, 0, &e) && e.checked_frames == 0 && e.spoof_frames == 0);
+
+    detector_t t; det_init(&t, 1);                                 /* only 2 beacons: too few     */
+    beacon(&t, AP1, -50, 6, 100, 1); beacon(&t, AP1, -50, 6, 200, 2);
+    flood(&t, AP1, AP1, -80, 5, 12, 600);
+    CHECK(det_get_event(&t, 0, &e) && e.checked_frames == 0);
+}
+
+static void test_jam_suspect(void)
+{
+    detector_t d; det_init(&d, 1);
+    baseline(&d, AP1, -50, 6); baseline(&d, AP2, -60, 6);
+    det_sweep_end(&d, 1000);                                       /* beacons were heard     */
+    det_sweep_end(&d, 4000); det_sweep_end(&d, 7000);
+    CHECK(d.ev_count == 0);                                        /* 2 silent sweeps        */
+    det_sweep_end(&d, 10000);
+    det_event_t e; CHECK(d.ev_count == 1 && det_get_event(&d, 0, &e));
+    CHECK(e.type == DET_EV_JAM_SUSPECT && e.channel == 6 && e.ongoing == 0);
+    det_sweep_end(&d, 13000);
+    CHECK(d.ev_count == 1);                                        /* not repeated           */
+    beacon(&d, AP1, -50, 6, 13500, 200);
+    det_sweep_end(&d, 16000);                                      /* recovered              */
+    CHECK(d.ch[6].silent_sweeps == 0 && d.ch[6].jam_flagged == 0);
+
+    detector_t one; det_init(&one, 1);                             /* single AP: not enough  */
+    baseline(&one, AP3, -50, 11);
+    for (uint32_t t = 1000; t < 30000; t += 3000) det_sweep_end(&one, t);
+    CHECK(one.ev_count == 0);
+}
+
+static void test_ring_hint_clear_restore(void)
+{
+    detector_t d; det_init(&d, 1);
+    CHECK(det_hint_channel(&d, 3) == 3);
+    for (int k = 0; k < 60; k++) {
+        uint32_t t0 = 100000u * (uint32_t)(k + 1);
+        flood(&d, AP1, AP1, -70, 5, 8, t0);
+        det_tick(&d, t0 + 5000, 0);
+    }
+    det_event_t e;
+    CHECK(d.ev_count == DET_MAX_EVENTS);
+    CHECK(det_get_event(&d, 0, &e) && e.id == 60);
+    CHECK(det_get_event(&d, DET_MAX_EVENTS - 1, &e) && e.id == 13);
+    CHECK(!det_get_event(&d, DET_MAX_EVENTS, &e) && !det_get_event(&d, -1, &e));
+
+    detector_t h; det_init(&h, 1);
+    for (int i = 0; i < 9; i++) deauth(&h, AP1, AP1, BC, -70, 11, 500u + (uint32_t)i * 10u, 5, 7);
+    CHECK(det_hint_channel(&h, 1) == 11);                          /* ongoing                */
+    det_tick(&h, 20000, 0);
+    CHECK(det_hint_channel(&h, 1) == 11);                          /* from newest event      */
+    det_status_t st; det_snapshot(&h, &st);
+    CHECK(!st.attack_active && st.ev_count == 1 && st.total_deauth == 9);
+
+    detector_t r; det_init(&r, 2);                                 /* restore after reboot   */
+    flood(&r, AP1, AP1, -70, 5, 9, 1000);                          /* attack still "ongoing" */
+    det_event_t copy[DET_MAX_EVENTS]; memcpy(copy, r.events, sizeof(copy));
+    CHECK(copy[0].ongoing == 1);
+    detector_t n; det_init(&n, 3);
+    det_restore(&n, copy, r.ev_head, r.ev_count, r.next_id);
+    CHECK(n.ev_count == 1 && det_get_event(&n, 0, &e) && e.ongoing == 0 && e.frames == 9);
+    det_restore(&n, copy, DET_MAX_EVENTS, 1, 5);                   /* corrupt head: ignored  */
+    CHECK(n.ev_count == 1);
+
+    det_clear_events(&n);
+    CHECK(n.ev_count == 0 && !det_get_event(&n, 0, &e));
+}
+
+static void test_status(void)
+{
+    detector_t d; det_init(&d, 1);
+    baseline(&d, AP1, -50, 6);
+    flood(&d, AP1, AP1, -77, 5, 12, 600);
+    det_status_t st; det_snapshot(&d, &st);
+    CHECK(st.attack_active && st.atk_channel == 6 && st.atk_rssi_valid && st.atk_rssi == -77);
+    CHECK(st.aps_known == 1 && st.atk_frames == 12 && memcmp(st.atk_src, AP1, 6) == 0);
+}
+
+int main(void)
+{
+    test_frame_types();
+    test_protected();
+    test_flood_and_end();
+    test_trickle_and_hold();
+    test_spoof_fingerprint();
+    test_jam_suspect();
+    test_ring_hint_clear_restore();
+    test_status();
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

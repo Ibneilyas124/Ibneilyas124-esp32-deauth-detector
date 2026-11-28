@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deauth detector</title>
+<style>
+:root{--bg:#eef2f5;--panel:#fff;--line:#c7d2da;--ink:#0f1b26;--mut:#56677a;--sig:#0b5fd8;--bad:#c4261d;--badbg:#fdeceb;--ok:#1f7a4d;--warn:#9a6700}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:12px 12px 40px}
+h1{font-size:1.15rem;margin:6px 0 10px;display:flex;justify-content:space-between;align-items:baseline}
+h1 small{font-weight:400;color:var(--mut);font-size:.85rem}
+h2{font-size:1rem;margin:0 0 8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px;margin:0 0 12px}
+#banner{border-width:2px;border-color:var(--ok)}
+#banner b{font-size:1.2rem;display:block}
+#banner.bad{border-color:var(--bad);background:var(--badbg)}
+#banner.off{border-color:var(--line);color:var(--mut)}
+.num{font:600 3.4rem/1 ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.num small{font-size:1.1rem;font-weight:400;color:var(--mut);margin-left:.3rem}
+.scale{position:relative;height:34px;margin:14px 0 4px;border-bottom:2px solid var(--ink)}
+.scale i{position:absolute;bottom:0;width:1px;height:10px;background:var(--ink)}
+.scale i.big{height:18px}
+.scale em{position:absolute;bottom:-20px;font:.72rem ui-monospace,Menlo,monospace;font-style:normal;transform:translateX(-50%);color:var(--mut)}
+#needle{position:absolute;bottom:0;width:4px;height:34px;margin-left:-2px;background:var(--sig);transition:left .4s}
+.ticks{height:22px}
+.hint{color:var(--mut);font-size:.9rem;margin:6px 0 0}
+#trend{font-weight:600;margin-top:6px;min-height:1.4em}
+.chs{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:10px}
+button{font:inherit;border:1px solid var(--ink);background:var(--panel);color:var(--ink);border-radius:6px;padding:10px 6px;min-height:44px}
+button.on{background:var(--ink);color:#fff}
+button.row{width:100%;margin-top:6px;text-align:left;padding:10px 12px}
+.ev{border-top:1px solid var(--line);padding:10px 0}
+.ev:first-of-type{border-top:0}
+.ev b{display:block}
+.ev p{margin:2px 0;color:var(--mut);font-size:.92rem}
+.ev .bad{color:var(--bad);font-weight:600}
+.ev .ok{color:var(--ok);font-weight:600}
+.ev .warn{color:var(--warn);font-weight:600}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+:focus-visible{outline:3px solid var(--sig);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){#needle{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Deauth detector <small id="meta">connecting</small></h1>
+
+<section class="card off" id="banner" aria-live="polite">
+  <b id="bt">Connecting</b><span id="bs">Waiting for the detector.</span>
+</section>
+
+<section class="card">
+  <h2>Attack signal strength</h2>
+  <div class="num"><span id="rssi">--</span><small>dBm</small></div>
+  <div class="scale" id="scale"><div id="needle" style="left:0%"></div></div>
+  <div class="ticks"></div>
+  <div id="trend"></div>
+  <p class="hint" id="hint">Nothing to track yet. When an attack is running, the live strength of its frames shows here.</p>
+</section>
+
+<section class="card">
+  <h2>Channel</h2>
+  <div class="chs" id="chs"></div>
+  <p class="hint">The detector listens on one channel here. Pick the channel the attack was seen on.</p>
+  <button class="row" id="resume">Stop report mode and go back to scanning</button>
+</section>
+
+<section class="card">
+  <h2>Log</h2>
+  <div id="log"><p class="hint">No events yet.</p></div>
+  <div class="two">
+    <button id="copy">Copy report</button>
+    <button id="csv">Download CSV</button>
+  </div>
+  <button class="row" id="clear">Clear log</button>
+  <p class="hint" id="note"></p>
+</section>
+
+<section class="card">
+  <h2>How to read this</h2>
+  <p class="hint">The sender address of a deauth frame can be forged, so it does not name the attacker. What cannot be forged is how strong the frame is when it reaches the detector. Frames that claim to come from your router but arrive much weaker or stronger than the router's own beacons are forged. Strength only gives a rough direction, not an exact spot.</p>
+</section>
+</main>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var REASON={1:"Unspecified",2:"Previous authentication expired",3:"Station is leaving",4:"Inactivity",6:"Frame from unauthenticated station",7:"Frame from unassociated station",8:"Station left the network"};
+var hist=[],events=[],curCh=0,lastAtk=0;
+
+function t12(sec){return new Date(sec*1000).toLocaleString('en-US',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});}
+function up(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+' h ':'')+m+' min '+(s%60)+' s';}
+function when(e){return e.t>0?t12(e.t):'Power-on #'+e.boot+', '+up(e.up)+' after start';}
+function dur(ms){return ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s';}
+function get(u){return fetch(u,{cache:'no-store'}).then(function(r){return r.json();});}
+
+var scale=$('scale');
+for(var d=-95;d<=-30;d+=5){var big=(d%10===0),p=(d+95)/65*100;
+  var i=document.createElement('i');i.style.left=p+'%';if(big)i.className='big';scale.insertBefore(i,$('needle'));
+  if(d%20===-10){var em=document.createElement('em');em.style.left=p+'%';em.textContent=d;scale.appendChild(em);}}
+
+var chs=$('chs');
+for(var c=1;c<=13;c++){(function(c){var b=document.createElement('button');b.textContent=c;b.id='c'+c;
+  b.onclick=function(){get('/api/channel?c='+c).then(poll);};chs.appendChild(b);})(c);}
+
+function setBanner(cls,t,s){var b=$('banner');b.className='card '+cls;$('bt').textContent=t;$('bs').textContent=s;}
+
+function poll(){
+  get('/api/status').then(function(s){
+    $('meta').textContent='channel '+s.ch+', up '+up(s.uptime_s);
+    if(curCh!==s.ch){curCh=s.ch;for(var c=1;c<=13;c++)$('c'+c).className=(c===s.ch)?'on':'';}
+    if(s.attack){
+      setBanner('bad','Attack on channel '+s.atk_ch,s.atk_frames+' frames in '+dur(s.atk_ms)+(s.atk_checked?(', '+s.atk_spoof+' of '+s.atk_checked+' judged forged'):''));
+      if(s.atk_rssi_valid){$('rssi').textContent=s.atk_rssi;
+        var p=Math.max(0,Math.min(100,(s.atk_rssi+95)/65*100));$('needle').style.left=p+'%';
+        hist.push(s.atk_rssi);if(hist.length>12)hist.shift();
+        var n=hist.length,tr='Hold still for a few seconds to see the trend.';
+        if(n>=6){var a=(hist[n-1]+hist[n-2]+hist[n-3])/3,b=(hist[n-4]+hist[n-5]+hist[n-6])/3,df=a-b;
+          tr=df>=2?'Getting stronger: you are moving closer.':df<=-2?'Getting weaker: you are moving away.':'Steady.';}
+        $('trend').textContent=tr;}
+      $('hint').textContent='Walk slowly and pause for 5 seconds at each spot. The closer the number gets to -30, the nearer you are to the source. Walls and your body change it by 5 to 10 dB, so check from two sides.';
+      lastAtk=1;
+    }else{
+      setBanner('','No attack right now','Detector is listening on channel '+s.ch+'. '+s.deauth+' deauth and '+s.disassoc+' disassoc frames seen since power-on'+(s.protected?(', '+s.protected+' protected'):'')+'.');
+      $('rssi').textContent='--';$('trend').textContent='';hist=[];
+      $('hint').textContent='Nothing to track yet. When an attack is running, the live strength of its frames shows here.';
+      if(lastAtk){lastAtk=0;loadEvents();}
+    }
+    $('note').textContent=s.time_set?'':'Phone time not synced yet.';
+  }).catch(function(){setBanner('off','Connection lost','Reconnect to the DeauthDetector WiFi network.');});
+}
+
+function row(e){
+  var h='<div class="ev"><b>'+(e.type===1?'Deauth flood on channel '+e.ch:'Channel '+e.ch+' went silent')+(e.on?' (running now)':'')+'</b><p>'+when(e)+'</p>';
+  if(e.type===1){
+    h+='<p>'+e.frames+' frames in '+dur(e.dur)+', signal '+e.ravg+' dBm (range '+e.rmin+' to '+e.rmax+')</p>';
+    h+='<p>Claimed sender '+e.src+', '+(e.flags&1?'sent to everyone':'sent to one device')+', reason: '+(REASON[e.reason]||('code '+e.reason))+'</p>';
+    if(e.checked>0){var pc=Math.round(100*e.spoof/e.checked);
+      h+='<p class="'+(pc>=70?'bad':pc>=30?'warn':'ok')+'">'+(pc>=70?'Likely forged':pc>=30?'Mixed evidence':'Looks like the real router')+': '+e.spoof+' of '+e.checked+' frames did not match the router signal ('+e.ap+' dBm)</p>';}
+    else h+='<p>Sender check not possible: the router was not heard clearly before the attack.</p>';
+    if(e.flags&2)h+='<p>Protected frames were also seen, so devices using protected management frames are safe.</p>';
+  }else{h+='<p>Two or more known routers stopped being heard on this channel for several sweeps. This can mean radio jamming, but also that they were switched off.</p>';}
+  return h+'</div>';
+}
+function loadEvents(){get('/api/events').then(function(a){events=a;
+  $('log').innerHTML=a.length?a.map(row).join(''):'<p class="hint">No events yet.</p>';});}
+
+function report(){
+  var out='Deauth detector report\n';
+  events.slice().reverse().forEach(function(e){
+    out+='\n'+when(e)+'\n';
+    if(e.type===1)out+='Deauth flood, channel '+e.ch+', '+e.frames+' frames, '+dur(e.dur)+', signal avg '+e.ravg+' dBm (min '+e.rmin+', max '+e.rmax+'), claimed sender '+e.src+', forged frames '+e.spoof+'/'+e.checked+', router signal '+e.ap+' dBm\n';
+    else out+='Channel '+e.ch+' silent (jam suspect)\n';});
+  return out;
+}
+$('copy').onclick=function(){var ta=document.createElement('textarea');ta.value=report();document.body.appendChild(ta);ta.select();
+  var ok=false;try{ok=document.execCommand('copy');}catch(x){}document.body.removeChild(ta);$('note').textContent=ok?'Report copied.':'Copy failed. Use Download CSV.';};
+$('csv').onclick=function(){var r=['time,type,channel,frames,duration_ms,rssi_avg,rssi_min,rssi_max,claimed_sender,forged,checked,router_rssi,reason'];
+  events.forEach(function(e){r.push([(e.t>0?new Date(e.t*1000).toISOString():'boot'+e.boot+'+'+e.up+'s'),e.type===1?'deauth':'jam_suspect',e.ch,e.frames,e.dur,e.ravg,e.rmin,e.rmax,e.src,e.spoof,e.checked,e.ap,e.reason].join(','));});
+  var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.join('\n')],{type:'text/csv'}));a.download='deauth-log.csv';document.body.appendChild(a);a.click();document.body.removeChild(a);};
+$('clear').onclick=function(){if(confirm('Delete the whole log?'))get('/api/clear').then(loadEvents);};
+$('resume').onclick=function(){if(confirm('The detector will leave report mode and this page will disconnect. Continue?'))get('/api/resume').catch(function(){});};
+
+get('/api/time?t='+Math.floor(Date.now()/1000)).then(function(){poll();loadEvents();}).catch(function(){poll();loadEvents();});
+setInterval(poll,1000);setInterval(loadEvents,5000);
+})();
+</script>
+</body>
+</html>

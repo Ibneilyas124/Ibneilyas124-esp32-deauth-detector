@@ -1,0 +1,4 @@
+# Checkpoints (newest at the bottom)
+
+- 28 Nov 2026  Phase 1+2 source written (detector logic, 84 host tests pass, firmware main.c, dashboard, CI). Not compiled for ESP32 yet, not flashed yet.
+- 28 Nov 2026, 11:54:40 PM  Imported Phase 1+2 source from chat zip, first push, Actions build pending

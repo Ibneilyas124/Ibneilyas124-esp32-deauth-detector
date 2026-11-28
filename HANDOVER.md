@@ -76,4 +76,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 28 Nov 2026, 11:58:36 PM  Repo is Ibneilyas124-esp32-deauth-detector: remote and scripts updated, first push
 - 29 Nov 2026, 12:01:29 AM  Actions result for 53b1aa3: ci_status exit 1
 - 29 Nov 2026, 12:15:08 AM  Update 1 (v1.1.0) after self-audit: beacon leakage fix, nearby networks, unseen-event LED, default channel; 103 host tests
+- 29 Nov 2026, 12:17:50 AM  Actions result for 5f657f3: ci_status exit 1
 <!-- CKPT-END -->

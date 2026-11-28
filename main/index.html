@@ -68,6 +68,12 @@ button.row{width:100%;margin-top:6px;text-align:left;padding:10px 12px}
 </section>
 
 <section class="card">
+  <h2>Nearby networks</h2>
+  <div id="aps"><p class="hint">Nothing heard yet. The list fills while the detector scans.</p></div>
+  <p class="hint">Tap a network to listen on its channel. A network is listed only when heard on its own channel, and it drops off after 5 minutes of silence.</p>
+</section>
+
+<section class="card">
   <h2>Log</h2>
   <div id="log"><p class="hint">No events yet.</p></div>
   <div class="two">
@@ -87,12 +93,14 @@ button.row{width:100%;margin-top:6px;text-align:left;padding:10px 12px}
 (function(){
 var $=function(i){return document.getElementById(i)};
 var REASON={1:"Unspecified",2:"Previous authentication expired",3:"Station is leaving",4:"Inactivity",6:"Frame from unauthenticated station",7:"Frame from unassociated station",8:"Station left the network"};
-var hist=[],events=[],curCh=0,lastAtk=0;
+var hist=[],events=[],curCh=0,lastAtk=0,apmap={};
 
 function t12(sec){return new Date(sec*1000).toLocaleString('en-US',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});}
 function up(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+' h ':'')+m+' min '+(s%60)+' s';}
 function when(e){return e.t>0?t12(e.t):'Power-on #'+e.boot+', '+up(e.up)+' after start';}
 function dur(ms){return ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s';}
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function who(mac){return apmap[mac]?' ('+esc(apmap[mac])+')':'';}
 function get(u){return fetch(u,{cache:'no-store'}).then(function(r){return r.json();});}
 
 var scale=$('scale');
@@ -135,7 +143,7 @@ function row(e){
   var h='<div class="ev"><b>'+(e.type===1?'Deauth flood on channel '+e.ch:'Channel '+e.ch+' went silent')+(e.on?' (running now)':'')+'</b><p>'+when(e)+'</p>';
   if(e.type===1){
     h+='<p>'+e.frames+' frames in '+dur(e.dur)+', signal '+e.ravg+' dBm (range '+e.rmin+' to '+e.rmax+')</p>';
-    h+='<p>Claimed sender '+e.src+', '+(e.flags&1?'sent to everyone':'sent to one device')+', reason: '+(REASON[e.reason]||('code '+e.reason))+'</p>';
+    h+='<p>Claimed sender '+e.src+who(e.src)+', '+(e.flags&1?'sent to everyone':'sent to one device')+', reason: '+(REASON[e.reason]||('code '+e.reason))+'</p>';
     if(e.checked>0){var pc=Math.round(100*e.spoof/e.checked);
       h+='<p class="'+(pc>=70?'bad':pc>=30?'warn':'ok')+'">'+(pc>=70?'Likely forged':pc>=30?'Mixed evidence':'Looks like the real router')+': '+e.spoof+' of '+e.checked+' frames did not match the router signal ('+e.ap+' dBm)</p>';}
     else h+='<p>Sender check not possible: the router was not heard clearly before the attack.</p>';
@@ -143,14 +151,30 @@ function row(e){
   }else{h+='<p>Two or more known routers stopped being heard on this channel for several sweeps. This can mean radio jamming, but also that they were switched off.</p>';}
   return h+'</div>';
 }
-function loadEvents(){get('/api/events').then(function(a){events=a;
-  $('log').innerHTML=a.length?a.map(row).join(''):'<p class="hint">No events yet.</p>';});}
+function render(){$('log').innerHTML=events.length?events.map(row).join(''):'<p class="hint">No events yet.</p>';}
+function loadEvents(){get('/api/events').then(function(a){events=a;render();});}
+function loadAps(){get('/api/aps').then(function(list){
+  list.sort(function(x,y){return y.rssi-x.rssi;});
+  var box=$('aps');apmap={};
+  if(!list.length){box.innerHTML='<p class="hint">Nothing heard yet. The list fills while the detector scans.</p>';return;}
+  box.textContent='';
+  list.forEach(function(a){
+    apmap[a.bssid]=a.ssid;
+    var b=document.createElement('button');b.className='row';
+    var n=document.createElement('b');n.style.display='block';n.textContent=a.ssid||'(hidden network)';
+    var d=document.createElement('span');d.className='hint';
+    d.textContent='channel '+a.ch+', '+a.rssi+' dBm, heard '+(a.age<60?a.age+' s':Math.round(a.age/60)+' min')+' ago';
+    b.appendChild(n);b.appendChild(d);
+    b.onclick=function(){get('/api/channel?c='+a.ch).then(poll);};
+    box.appendChild(b);});
+  render();
+}).catch(function(){});}
 
 function report(){
   var out='Deauth detector report\n';
   events.slice().reverse().forEach(function(e){
     out+='\n'+when(e)+'\n';
-    if(e.type===1)out+='Deauth flood, channel '+e.ch+', '+e.frames+' frames, '+dur(e.dur)+', signal avg '+e.ravg+' dBm (min '+e.rmin+', max '+e.rmax+'), claimed sender '+e.src+', forged frames '+e.spoof+'/'+e.checked+', router signal '+e.ap+' dBm\n';
+    if(e.type===1)out+='Deauth flood, channel '+e.ch+', '+e.frames+' frames, '+dur(e.dur)+', signal avg '+e.ravg+' dBm (min '+e.rmin+', max '+e.rmax+'), claimed sender '+e.src+(apmap[e.src]?' ('+apmap[e.src]+')':'')+', forged frames '+e.spoof+'/'+e.checked+', router signal '+e.ap+' dBm\n';
     else out+='Channel '+e.ch+' silent (jam suspect)\n';});
   return out;
 }
@@ -162,8 +186,8 @@ $('csv').onclick=function(){var r=['time,type,channel,frames,duration_ms,rssi_av
 $('clear').onclick=function(){if(confirm('Delete the whole log?'))get('/api/clear').then(loadEvents);};
 $('resume').onclick=function(){if(confirm('The detector will leave report mode and this page will disconnect. Continue?'))get('/api/resume').catch(function(){});};
 
-get('/api/time?t='+Math.floor(Date.now()/1000)).then(function(){poll();loadEvents();}).catch(function(){poll();loadEvents();});
-setInterval(poll,1000);setInterval(loadEvents,5000);
+get('/api/time?t='+Math.floor(Date.now()/1000)).then(function(){poll();loadAps();loadEvents();}).catch(function(){poll();loadAps();loadEvents();});
+setInterval(poll,1000);setInterval(loadEvents,5000);setInterval(loadAps,5000);
 })();
 </script>
 </body>

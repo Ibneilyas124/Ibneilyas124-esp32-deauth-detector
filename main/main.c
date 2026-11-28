@@ -57,6 +57,7 @@ static volatile uint8_t    s_cur_ch = 1;
 static volatile uint8_t    s_ap_ch = 1;
 static volatile bool       s_time_set = false;
 static volatile bool       s_force_persist = false;
+static volatile uint32_t   s_seen_id = 0;          /* newest event id the user has looked at */
 static detector_t          s_det;
 static portMUX_TYPE        s_mux = portMUX_INITIALIZER_UNLOCKED;
 static httpd_handle_t      s_httpd = NULL;
@@ -148,6 +149,7 @@ static void ap_config_apply(uint8_t ch)
 static esp_err_t h_index(httpd_req_t *req);
 static esp_err_t h_status(httpd_req_t *req);
 static esp_err_t h_events(httpd_req_t *req);
+static esp_err_t h_aps(httpd_req_t *req);
 static esp_err_t h_time(httpd_req_t *req);
 static esp_err_t h_channel(httpd_req_t *req);
 static esp_err_t h_resume(httpd_req_t *req);
@@ -165,6 +167,7 @@ static void start_httpd(void)
         { .uri = "/",            .method = HTTP_GET, .handler = h_index,   .user_ctx = NULL },
         { .uri = "/api/status",  .method = HTTP_GET, .handler = h_status,  .user_ctx = NULL },
         { .uri = "/api/events",  .method = HTTP_GET, .handler = h_events,  .user_ctx = NULL },
+        { .uri = "/api/aps",     .method = HTTP_GET, .handler = h_aps,     .user_ctx = NULL },
         { .uri = "/api/time",    .method = HTTP_GET, .handler = h_time,    .user_ctx = NULL },
         { .uri = "/api/channel", .method = HTTP_GET, .handler = h_channel, .user_ctx = NULL },
         { .uri = "/api/resume",  .method = HTTP_GET, .handler = h_resume,  .user_ctx = NULL },
@@ -192,6 +195,9 @@ static void enter_report(void)
 
 static void enter_scan(void)
 {
+    portENTER_CRITICAL(&s_mux);
+    s_seen_id = s_det.next_id;
+    portEXIT_CRITICAL(&s_mux);
     s_mode = MODE_BUSY;
     vTaskDelay(pdMS_TO_TICKS(100));
     esp_wifi_set_mode(WIFI_MODE_NULL);
@@ -232,7 +238,7 @@ static void hop_task(void *arg)
     }
 }
 
-static int led_level(const det_status_t *st, uint32_t now)
+static int led_level(const det_status_t *st, uint32_t now, bool unseen)
 {
     uint32_t period, on;
     if (st->attack_active) {
@@ -244,6 +250,9 @@ static int led_level(const det_status_t *st, uint32_t now)
         on = period / 2u;
     } else if (s_mode == MODE_REPORT) {
         period = 1000u; on = 500u;                 /* slow even blink = report mode */
+    } else if (unseen) {
+        const uint32_t t = now % 2000u;            /* double flash = something happened while nobody watched */
+        return (t < 60u) || (t >= 220u && t < 280u);
     } else {
         period = 2000u; on = 60u;                  /* short heartbeat = scanning    */
     }
@@ -293,7 +302,8 @@ static void maint_task(void *arg)
             else if (req == REQ_SCAN && s_mode == MODE_REPORT) enter_scan();
         }
 
-        gpio_set_level(PIN_LED, led_level(&st, now));
+        const bool unseen = st.last_event_id > s_seen_id;
+        gpio_set_level(PIN_LED, led_level(&st, now, unseen));
 
         if (s_force_persist) { s_force_persist = false; persist_pending = true; last_persist = 0; }
         if (persist_pending && (last_persist == 0 || (uint32_t)(now - last_persist) >= PERSIST_MIN_MS)) {
@@ -360,6 +370,9 @@ static esp_err_t h_status(httpd_req_t *req)
 
 static esp_err_t h_events(httpd_req_t *req)
 {
+    portENTER_CRITICAL(&s_mux);
+    s_seen_id = s_det.next_id;
+    portEXIT_CRITICAL(&s_mux);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send_chunk(req, "[", 1);
     for (int i = 0;; i++) {
@@ -383,6 +396,46 @@ static esp_err_t h_events(httpd_req_t *req)
             (int)e.ap_rssi, (unsigned)e.ongoing, (unsigned)e.flags);
         if (n <= 0) break;
         httpd_resp_send_chunk(req, b, n < (int)sizeof(b) ? n : (int)sizeof(b) - 1);
+    }
+    httpd_resp_send_chunk(req, "]", 1);
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static void json_escape(char *out, size_t cap, const char *in)
+{
+    size_t n = 0;
+    for (; *in && n + 7 < cap; in++) {
+        const unsigned char c = (unsigned char)*in;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c < 0x20 || c == 0x7f) { n += (size_t)snprintf(out + n, cap - n, "\\u%04x", (unsigned)c); }
+        else out[n++] = (char)c;
+    }
+    out[n] = '\0';
+}
+
+static esp_err_t h_aps(httpd_req_t *req)
+{
+    const uint32_t now = ms_now();
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send_chunk(req, "[", 1);
+    int sent = 0;
+    for (int slot = 0; slot < DET_MAX_APS; slot++) {
+        det_ap_info_t a;
+        portENTER_CRITICAL(&s_mux);
+        const bool ok = det_get_ap_slot(&s_det, slot, now, &a);
+        portEXIT_CRITICAL(&s_mux);
+        if (!ok) continue;
+        char mac[18];
+        mac_str(mac, a.bssid);
+        char esc[208];
+        json_escape(esc, sizeof(esc), a.ssid);
+        char b[384];
+        const int n = snprintf(b, sizeof(b),
+            "%s{\"bssid\":\"%s\",\"ssid\":\"%s\",\"ch\":%u,\"rssi\":%d,\"age\":%u}",
+            sent ? "," : "", mac, esc, (unsigned)a.ch, (int)a.rssi, (unsigned)a.age_s);
+        if (n <= 0) continue;
+        httpd_resp_send_chunk(req, b, n < (int)sizeof(b) ? n : (int)sizeof(b) - 1);
+        sent++;
     }
     httpd_resp_send_chunk(req, "]", 1);
     return httpd_resp_send_chunk(req, NULL, 0);
@@ -422,6 +475,7 @@ static esp_err_t h_clear(httpd_req_t *req)
 {
     portENTER_CRITICAL(&s_mux);
     det_clear_events(&s_det);
+    s_seen_id = s_det.next_id;
     portEXIT_CRITICAL(&s_mux);
     s_force_persist = true;
     return send_ok(req);
@@ -460,7 +514,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     sniffer_start();
 
-    ESP_LOGI(TAG, "Deauth detector v1.0.0 boot #%u. BOOT button = report mode.", (unsigned)s_boot_no);
+    ESP_LOGI(TAG, "Deauth detector v1.1.0 boot #%u. BOOT button = report mode.", (unsigned)s_boot_no);
     xTaskCreate(hop_task, "hop", 3072, NULL, 5, NULL);
     xTaskCreate(maint_task, "maint", 5120, NULL, 4, NULL);
 }

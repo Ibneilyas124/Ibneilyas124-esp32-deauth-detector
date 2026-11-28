@@ -4,3 +4,4 @@
 - 28 Nov 2026, 11:54:40 PM  Imported Phase 1+2 source from chat zip, first push, Actions build pending
 - 28 Nov 2026, 11:58:36 PM  Repo is Ibneilyas124-esp32-deauth-detector: remote and scripts updated, first push
 - 29 Nov 2026, 12:01:29 AM  Actions result for 53b1aa3: ci_status exit 1
+- 29 Nov 2026, 12:15:08 AM  Update 1 (v1.1.0) after self-audit: beacon leakage fix, nearby networks, unseen-event LED, default channel; 103 host tests

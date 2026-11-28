@@ -10,8 +10,11 @@ open the ESP32 Flash/Erase app, flash it at offset `0x0`. Note: this replaces wh
 ## Use
 - Power the board. LED heartbeat (short flash every 2 s) = scanning channels 1 to 13.
 - When an attack is seen the detector stays on that channel and the LED blinks fast. Stronger attack signal = faster blinking.
+- Double flash every 2 s = something happened while nobody was watching (attack or channel silence). Open the log to clear the signal.
 - Press BOOT once = report mode (slow even blink). Connect your phone to WiFi `DeauthDetector`, password `detector123`,
   open `http://192.168.4.1`. Android may say "no internet": choose to stay connected.
+- The page shows the live attack signal, nearby networks (tap one to listen on its channel), the log with the name of the
+  attacked network, and buttons to copy the report or download a CSV.
 - Press BOOT again, or use the button on the page, to go back to scanning.
 
 ## Walking towards the source (fox hunting)

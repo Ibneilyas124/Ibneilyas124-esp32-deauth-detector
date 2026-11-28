@@ -235,6 +235,103 @@ static void test_status(void)
     det_status_t st; det_snapshot(&d, &st);
     CHECK(st.attack_active && st.atk_channel == 6 && st.atk_rssi_valid && st.atk_rssi == -77);
     CHECK(st.aps_known == 1 && st.atk_frames == 12 && memcmp(st.atk_src, AP1, 6) == 0);
+    CHECK(st.last_event_id == 1);
+}
+
+/* beacon with real tagged parameters: SSID tag + DS Parameter Set tag + 4 byte FCS */
+static void beacon_ie(detector_t *d, const uint8_t *ap, int8_t rssi, uint8_t rx_ch, uint32_t t,
+                      unsigned seq, const uint8_t *ssid, int ssid_len, int ds_ch)
+{
+    uint8_t f[128];
+    memset(f, 0, sizeof(f));
+    mk(f, 0x80, 0x00, BC, ap, ap, seq, 0);
+    int n = 36;
+    if (ssid_len >= 0) { f[n++] = 0; f[n++] = (uint8_t)ssid_len; memcpy(f + n, ssid, (size_t)ssid_len); n += ssid_len; }
+    if (ds_ch) { f[n++] = 3; f[n++] = 1; f[n++] = (uint8_t)ds_ch; }
+    n += 4;
+    det_on_frame(d, f, n, rssi, rx_ch, t);
+}
+#define S(x) ((const uint8_t *)(x))
+
+static int ap_count(const detector_t *d, uint32_t now, det_ap_info_t *last)
+{
+    int c = 0;
+    for (int i = 0; i < DET_MAX_APS; i++) { det_ap_info_t t; if (det_get_ap_slot(d, i, now, &t)) { c++; *last = t; } }
+    return c;
+}
+
+static void test_beacon_ies_and_leakage(void)
+{
+    det_ap_info_t info; memset(&info, 0, sizeof(info));
+    detector_t d; det_init(&d, 1);
+    beacon_ie(&d, AP1, -50, 6, 100, 1, S("HomeNet"), 7, 6);
+    CHECK(ap_count(&d, 1000, &info) == 1);
+    CHECK(info.ch == 6 && strcmp(info.ssid, "HomeNet") == 0 && info.rssi == -50 && info.age_s == 0);
+    CHECK(d.ch[6].beacons_sweep == 1);
+
+    beacon_ie(&d, AP1, -80, 5, 200, 2, S("HomeNet"), 7, 6);        /* leakage from channel 6 heard on 5 */
+    CHECK(d.ch[5].beacons_sweep == 0 && d.aps[0].samples == 1);
+    CHECK(ap_count(&d, 1000, &info) == 1 && info.rssi == -50);
+
+    beacon_ie(&d, AP1, -50, 6, 300, 3, S(""), 0, 6);               /* empty SSID must not erase the name */
+    CHECK(ap_count(&d, 1000, &info) == 1 && strcmp(info.ssid, "HomeNet") == 0);
+
+    beacon_ie(&d, AP2, -60, 11, 400, 1, S("\0\0\0\0"), 4, 11);     /* hidden network: zero bytes        */
+    CHECK(ap_count(&d, 1000, &info) == 2);
+    for (int i = 0; i < DET_MAX_APS; i++) {
+        det_ap_info_t t;
+        if (det_get_ap_slot(&d, i, 1000, &t) && memcmp(t.bssid, AP2, 6) == 0) CHECK(t.ssid[0] == '\0' && t.ch == 11);
+    }
+
+    uint8_t big[40]; memset(big, 'A', sizeof(big));                /* over-long SSID is clipped to 32   */
+    beacon_ie(&d, AP3, -55, 1, 500, 1, big, 40, 1);
+    for (int i = 0; i < DET_MAX_APS; i++) {
+        det_ap_info_t t;
+        if (det_get_ap_slot(&d, i, 1000, &t) && memcmp(t.bssid, AP3, 6) == 0) CHECK(strlen(t.ssid) == 32);
+    }
+
+    uint8_t bad[64];                                               /* tag length runs past the frame    */
+    memset(bad, 0, sizeof(bad));
+    mk(bad, 0x80, 0, BC, CLI, CLI, 1, 0);
+    bad[36] = 0; bad[37] = 200; bad[38] = 'x';
+    CHECK(det_on_frame(&d, bad, 45, -60, 3, 600) == 0);            /* no crash, no over-read (ASAN)     */
+    CHECK(!det_get_ap_slot(&d, -1, 0, &info) && !det_get_ap_slot(&d, DET_MAX_APS, 0, &info));
+
+    /* leakage must not poison the RSSI baseline */
+    detector_t p; det_init(&p, 1);
+    for (int i = 0; i < 5; i++) beacon_ie(&p, AP1, -50, 6, 100u + (uint32_t)i * 100u, 100u + (unsigned)i, S("A"), 1, 6);
+    for (int i = 0; i < 20; i++) beacon_ie(&p, AP1, -85, 5, 1000u + (uint32_t)i * 10u, 110u + (unsigned)i, S("A"), 1, 6);
+    CHECK(ap_count(&p, 2000, &info) == 1 && info.rssi == -50);
+    flood(&p, AP1, AP1, -50, 105, 12, 2000);                       /* same strength as real router: genuine */
+    det_event_t e;
+    CHECK(det_get_event(&p, 0, &e) && e.checked_frames > 0 && e.spoof_frames == 0);
+
+    /* real silence on channel 6 is flagged, neighbour channels hearing leakage are not */
+    detector_t j; det_init(&j, 1);
+    for (int i = 0; i < 5; i++) {
+        beacon_ie(&j, AP1, -50, 6, 100u + (uint32_t)i * 100u, 100u + (unsigned)i, S("A"), 1, 6);
+        beacon_ie(&j, AP2, -60, 6, 150u + (uint32_t)i * 100u, 100u + (unsigned)i, S("B"), 1, 6);
+    }
+    det_sweep_end(&j, 1000);
+    for (uint32_t k = 0; k < 4; k++) {
+        const uint32_t t = 4000u + 3000u * k;
+        beacon_ie(&j, AP1, -85, 5, t, 200, S("A"), 1, 6);
+        beacon_ie(&j, AP2, -88, 7, t + 10u, 200, S("B"), 1, 6);
+        det_sweep_end(&j, t + 100u);
+    }
+    CHECK(j.ch[6].jam_flagged == 1 && j.ev_count == 1);
+    CHECK(j.ch[5].silent_sweeps == 0 && j.ch[7].silent_sweeps == 0 && !j.ch[5].jam_flagged);
+}
+
+static void test_default_channel_hint(void)
+{
+    detector_t h; det_init(&h, 1);
+    CHECK(det_hint_channel(&h, 3) == 3);                           /* nothing known: caller fallback    */
+    baseline(&h, AP1, -50, 6);
+    baseline(&h, AP2, -70, 11);
+    CHECK(det_hint_channel(&h, 3) == 6);                           /* strongest router wins             */
+    flood(&h, AP2, AP2, -70, 5, 9, 5000);
+    CHECK(det_hint_channel(&h, 3) == 6);                           /* attack seen on 6 (flood uses ch 6) */
 }
 
 int main(void)
@@ -247,6 +344,8 @@ int main(void)
     test_jam_suspect();
     test_ring_hint_clear_restore();
     test_status();
+    test_beacon_ies_and_leakage();
+    test_default_channel_hint();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

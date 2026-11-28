@@ -44,7 +44,7 @@ static det_ap_t *ap_find(detector_t *d, const uint8_t *mac)
 }
 
 static void ap_update(detector_t *d, const uint8_t *bssid, int8_t rssi,
-                      uint16_t seq, uint8_t ch, uint32_t now)
+                      uint16_t seq, uint8_t ch, const char *ssid, uint32_t now)
 {
     if (bssid[0] & 1u) return;                       /* multicast source */
     det_ap_t *a = ap_find(d, bssid);
@@ -68,12 +68,45 @@ static void ap_update(detector_t *d, const uint8_t *bssid, int8_t rssi,
     a->last_seq = seq;
     a->last_ms  = now;
     a->ch       = ch;
+    if (ssid[0]) {                                   /* hidden SSIDs never overwrite a known name */
+        strncpy(a->ssid, ssid, sizeof(a->ssid) - 1);
+        a->ssid[sizeof(a->ssid) - 1] = '\0';
+    }
 }
 
 static int ap_base_rssi(const det_ap_t *a)
 {
     int v = a->rssi_x8;
     return v >= 0 ? (v + 4) / 8 : -((-v + 4) / 8);
+}
+
+/*
+ * Walk the tagged parameters of a beacon (they start after the 24 byte header
+ * and 12 fixed bytes). len comes from the ESP32 and includes the 4 byte FCS,
+ * so the last 4 bytes are never parsed. Every read is bounds checked.
+ * ds_ch = channel from the DS Parameter Set (0 if absent), ssid = network name.
+ */
+static void parse_beacon_ies(const uint8_t *f, int len, int *ds_ch, char *ssid)
+{
+    *ds_ch = 0;
+    ssid[0] = '\0';
+    const int end = len - 4;
+    int i = 36;
+    while (i + 2 <= end) {
+        const int tag = f[i];
+        const int tl  = f[i + 1];
+        if (i + 2 + tl > end) break;
+        const uint8_t *v = f + i + 2;
+        if (tag == 0) {
+            const int n = tl > 32 ? 32 : tl;
+            int nonzero = 0;
+            for (int k = 0; k < n; k++) { ssid[k] = (char)v[k]; if (v[k]) nonzero = 1; }
+            ssid[nonzero ? n : 0] = '\0';            /* hidden networks send zero bytes */
+        } else if (tag == 3 && tl == 1 && v[0] >= 1 && v[0] <= 14) {
+            *ds_ch = v[0];
+        }
+        i += 2 + tl;
+    }
 }
 
 int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
@@ -94,7 +127,13 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
     const uint16_t seq = (uint16_t)(((unsigned)f[22] | ((unsigned)f[23] << 8)) >> 4);
 
     if (subtype == 8) {                              /* beacon             */
-        ap_update(d, a2, rssi, seq, ch, now_ms);
+        int ds = 0;
+        char ssid[33];
+        parse_beacon_ies(f, len, &ds, ssid);
+        /* A beacon heard on a neighbouring channel is leakage (weaker, and it would
+         * poison the RSSI baseline and the jam heuristic): only the AP's own channel counts. */
+        if (ds != 0 && ds != (int)ch) return 0;
+        ap_update(d, a2, rssi, seq, ch, ssid, now_ms);
         if (d->ch[ch].beacons_sweep < 0xFFFF) d->ch[ch].beacons_sweep++;
         return 0;
     }
@@ -242,7 +281,16 @@ uint8_t det_hint_channel(const detector_t *d, uint8_t fallback)
         const int idx = (d->ev_head + DET_MAX_EVENTS - 1 - i) % DET_MAX_EVENTS;
         if (d->events[idx].type == DET_EV_DEAUTH) return d->events[idx].channel;
     }
-    return fallback;
+    /* no attack seen yet: the strongest known router is most likely the user's own */
+    int best = -1000;
+    uint8_t best_ch = 0;
+    for (int i = 0; i < DET_MAX_APS; i++) {
+        const det_ap_t *a = &d->aps[i];
+        if (!a->used || a->samples < DET_AP_MIN_SAMPLES || a->ch < 1 || a->ch > 13) continue;
+        const int r = ap_base_rssi(a);
+        if (r > best) { best = r; best_ch = a->ch; }
+    }
+    return best_ch ? best_ch : fallback;
 }
 
 void det_snapshot(const detector_t *d, det_status_t *st)
@@ -264,8 +312,21 @@ void det_snapshot(const detector_t *d, det_status_t *st)
     st->total_disassoc  = d->total_disassoc;
     st->total_protected = d->total_protected;
     st->ev_count        = d->ev_count;
+    st->last_event_id   = d->next_id;
     for (int i = 0; i < DET_MAX_APS; i++)
         if (d->aps[i].used && d->aps[i].samples >= DET_AP_MIN_SAMPLES) st->aps_known++;
+}
+
+bool det_get_ap_slot(const detector_t *d, int slot, uint32_t now_ms, det_ap_info_t *out)
+{
+    if (slot < 0 || slot >= DET_MAX_APS || !d->aps[slot].used) return false;
+    const det_ap_t *a = &d->aps[slot];
+    memcpy(out->bssid, a->bssid, 6);
+    out->ch    = a->ch;
+    out->rssi  = (int8_t)ap_base_rssi(a);
+    out->age_s = (uint32_t)(now_ms - a->last_ms) / 1000u;
+    memcpy(out->ssid, a->ssid, sizeof(out->ssid));
+    return true;
 }
 
 bool det_get_event(const detector_t *d, int i, det_event_t *out)

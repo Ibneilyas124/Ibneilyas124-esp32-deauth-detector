@@ -73,6 +73,7 @@ typedef struct {
     int16_t  rssi_x8;        /* EMA of beacon RSSI * 8                      */
     uint16_t last_seq;
     uint32_t last_ms;
+    char     ssid[33];       /* empty = hidden / not seen yet                */
 } det_ap_t;
 
 typedef struct {
@@ -139,7 +140,17 @@ typedef struct {
     uint32_t total_protected;
     uint16_t ev_count;
     uint32_t aps_known;
+    uint32_t last_event_id;  /* id of the newest event, 0 = none ever        */
 } det_status_t;
+
+/* one nearby network, for the dashboard */
+typedef struct {
+    uint8_t  bssid[6];
+    uint8_t  ch;             /* the AP's own channel (from its beacon)       */
+    int8_t   rssi;
+    uint32_t age_s;          /* seconds since the last beacon                */
+    char     ssid[33];
+} det_ap_info_t;
 
 void     det_init(detector_t *d, uint32_t boot_no);
 /* returns 1 if the frame was a (non protected) deauth/disassoc, else 0 */
@@ -150,6 +161,8 @@ bool     det_wants_hold(const detector_t *d, uint8_t ch, uint32_t now_ms);
 void     det_sweep_end(detector_t *d, uint32_t now_ms);
 uint8_t  det_hint_channel(const detector_t *d, uint8_t fallback);
 void     det_snapshot(const detector_t *d, det_status_t *st);
+/* slot 0..DET_MAX_APS-1; false if the slot is empty */
+bool     det_get_ap_slot(const detector_t *d, int slot, uint32_t now_ms, det_ap_info_t *out);
 /* i = 0 is the newest event */
 bool     det_get_event(const detector_t *d, int i, det_event_t *out);
 void     det_clear_events(detector_t *d);

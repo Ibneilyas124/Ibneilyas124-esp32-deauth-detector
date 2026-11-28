@@ -3,7 +3,7 @@
 # Green  -> downloads full-flash-0x0.bin to Downloads/deauth-detector and verifies its SHA-256.
 # Failed -> downloads build.log and prints its last lines (paste/clipboard that to the chat).
 cd "$(dirname "$0")/.." || exit 1
-REPO="${REPO:-Ibneilyas124/esp32-deauth-detector}"
+REPO="${REPO:-Ibneilyas124/Ibneilyas124-esp32-deauth-detector}"
 DL="${CKPT_DL:-$HOME/storage/downloads/deauth-detector}"
 command -v jq >/dev/null 2>&1 || pkg install -y jq >/dev/null 2>&1
 command -v jq >/dev/null 2>&1 || { echo "jq missing. Run: pkg install jq"; exit 2; }

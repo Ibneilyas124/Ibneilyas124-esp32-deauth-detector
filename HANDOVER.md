@@ -5,7 +5,7 @@ Read this first in a new chat. Everything needed to continue is here.
 ## Goal
 ESP32 DevKit V1 only (no extra circuit). Detect deauth/disassoc floods ("WiFi jamming" attacks), tell forged
 frames from real ones, and help walk towards the attacker with a live signal-strength meter.
-Own firmware (not Marauder or other GitHub firmware). Repo: https://github.com/Ibneilyas124/esp32-deauth-detector
+Own firmware (not Marauder or other GitHub firmware). Repo: https://github.com/Ibneilyas124/Ibneilyas124-esp32-deauth-detector
 The same DevKit V1 board that ran the repeater is reflashed for this. Repeater repo: Ibneilyas124/esp32-wifi-repeater.
 
 ## Who and how (rules for the assistant)
@@ -58,4 +58,5 @@ BOOT button short press: toggle SCAN <-> REPORT.
 <!-- CKPT-START -->
 - 28 Nov 2026  Phase 1+2 source written (detector logic, 84 host tests pass, firmware main.c, dashboard, CI). Not compiled for ESP32 yet, not flashed yet.
 - 28 Nov 2026, 11:54:40 PM  Imported Phase 1+2 source from chat zip, first push, Actions build pending
+- 28 Nov 2026, 11:58:36 PM  Repo is Ibneilyas124-esp32-deauth-detector: remote and scripts updated, first push
 <!-- CKPT-END -->

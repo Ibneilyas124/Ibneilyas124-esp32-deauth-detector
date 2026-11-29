@@ -8,7 +8,7 @@ DL="${CKPT_DL:-$HOME/storage/downloads/deauth-detector}"
 command -v jq >/dev/null 2>&1 || pkg install -y jq >/dev/null 2>&1
 command -v jq >/dev/null 2>&1 || { echo "jq missing. Run: pkg install jq"; exit 2; }
 # docs-only checkpoint commits do not trigger a build, so look at the last commit that touched code
-SHA="$(git log -1 --format=%H -- . ':!HANDOVER.md' ':!CHECKPOINTS.md' ':!README.md')"
+SHA="$(git log -1 --format=%H -- . ":!HANDOVER.md" ":!CHECKPOINTS.md" ":!README.md" ":!tools")"
 echo "waiting for the Actions run of commit ${SHA:0:7} ($REPO)"
 STATUS=""; CONC=""; URL=""
 for i in $(seq 1 60); do
@@ -35,7 +35,7 @@ if [ "$CONC" = "success" ]; then
   echo "BUILD GREEN: $URL"
   if curl -fL -sS -o "$DL/full-flash-0x0.bin" "$BASE/full-flash-0x0.bin"; then
     GOT="$(sha256sum "$DL/full-flash-0x0.bin" | cut -d' ' -f1)"
-    WANT="$(grep -m1 'full-flash-0x0.bin$' "$DL/build.log" 2>/dev/null | grep -Eo '^[0-9a-f]{64}')"
+    WANT="$(grep -E "^[0-9a-f]{64}  full-flash-0x0[.]bin" "$DL/build.log" 2>/dev/null | head -1 | cut -c1-64)"
     ls -l "$DL/full-flash-0x0.bin"
     echo "sha256: $GOT"
     if [ -n "$WANT" ] && [ "$GOT" = "$WANT" ]; then echo "SHA-256 matches the CI build log"; else echo "WARNING: SHA-256 does not match the CI log ($WANT)"; RC=1; fi

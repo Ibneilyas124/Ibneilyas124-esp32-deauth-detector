@@ -7,6 +7,7 @@ on:
       - 'HANDOVER.md'
       - 'CHECKPOINTS.md'
       - 'README.md'
+      - "tools/**"
   workflow_dispatch:
 
 permissions:

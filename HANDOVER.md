@@ -77,4 +77,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 12:01:29 AM  Actions result for 53b1aa3: ci_status exit 1
 - 29 Nov 2026, 12:15:08 AM  Update 1 (v1.1.0) after self-audit: beacon leakage fix, nearby networks, unseen-event LED, default channel; 103 host tests
 - 29 Nov 2026, 12:17:50 AM  Actions result for 5f657f3: ci_status exit 1
+- 29 Nov 2026, 08:25:40 AM  Fixed ci_status.sh (SHA check matched the ls line, now skips tools commits) and build.yml ignores tools/**; build 5f657f3 green, firmware verified, exit 0 [skip ci]
 <!-- CKPT-END -->

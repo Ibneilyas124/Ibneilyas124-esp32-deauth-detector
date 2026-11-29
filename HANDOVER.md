@@ -89,4 +89,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 12:17:50 AM  Actions result for 5f657f3: ci_status exit 1
 - 29 Nov 2026, 08:25:40 AM  Fixed ci_status.sh (SHA check matched the ls line, now skips tools commits) and build.yml ignores tools/**; build 5f657f3 green, firmware verified, exit 0 [skip ci]
 - 29 Nov 2026, 02:20:01 PM  Update 2 (v1.2.0) second audit: neighbour-channel refine, leakage-safe verdicts, testable hop/maint loops; 123+102 host tests, 38 browser checks
+- 29 Nov 2026, 02:22:29 PM  Actions result for 2f1b4e6: ci_status exit 0
 <!-- CKPT-END -->

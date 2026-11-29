@@ -396,8 +396,26 @@ static void test_neighbour_channel_refine(void)
     CHECK(det_get_event(&l, 0, &e) && e.channel == 5 && e.checked_frames == 0 && e.spoof_frames == 0);
 }
 
+static void test_elapsed_clamp(void)
+{
+    detector_t d; det_init(&d, 1);
+    baseline(&d, AP1, -60, 6);                       /* last beacon stamped at t=500 */
+    det_ap_info_t a; int found = 0;
+    memset(&a, 0, sizeof(a));
+    for (int i = 0; i < DET_MAX_APS && !found; i++) found = det_get_ap_slot(&d, i, 400, &a);
+    CHECK(found);
+    CHECK(a.age_s == 0);                             /* now slightly BEHIND last_ms: no wrap */
+    found = 0;
+    for (int i = 0; i < DET_MAX_APS && !found; i++) found = det_get_ap_slot(&d, i, 90500u, &a);
+    CHECK(found && a.age_s == 90);                   /* normal age */
+    found = 0;
+    for (int i = 0; i < DET_MAX_APS && !found; i++) found = det_get_ap_slot(&d, i, 500u + 2592000000u, &a);
+    CHECK(found && a.age_s == 2592000u);             /* 30 days old must NOT be clamped to 0 */
+}
+
 int main(void)
 {
+    test_elapsed_clamp();
     test_frame_types();
     test_protected();
     test_flood_and_end();

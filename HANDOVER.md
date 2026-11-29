@@ -81,7 +81,6 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 
 ## Latest checkpoints (auto-filled by tools/ckpt.sh)
 <!-- CKPT-START -->
-- 28 Nov 2026  Phase 1+2 source written (detector logic, 84 host tests pass, firmware main.c, dashboard, CI). Not compiled for ESP32 yet, not flashed yet.
 - 28 Nov 2026, 11:54:40 PM  Imported Phase 1+2 source from chat zip, first push, Actions build pending
 - 28 Nov 2026, 11:58:36 PM  Repo is Ibneilyas124-esp32-deauth-detector: remote and scripts updated, first push
 - 29 Nov 2026, 12:01:29 AM  Actions result for 53b1aa3: ci_status exit 1
@@ -93,4 +92,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 09:39:39 PM  Fix unsigned wrap when last_ms is slightly ahead of now (det_elapsed clamp, 11 sites)
 - 29 Nov 2026, 09:43:17 PM  Actions result for 0a9c612: ci_status exit 0
 - 29 Nov 2026, 09:45:35 PM  Clamp last two elapsed-time subtractions (event duration, status duration)
+- 29 Nov 2026, 09:47:33 PM  Fix det_elapsed: clamp only small future skew (not >24d ages); add elapsed test
 <!-- CKPT-END -->

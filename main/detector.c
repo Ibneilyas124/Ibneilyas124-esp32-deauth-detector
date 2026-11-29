@@ -21,7 +21,10 @@
  * plain unsigned subtraction would wrap to ~49 days. Clamp that to 0. */
 static inline uint32_t det_elapsed(uint32_t now, uint32_t then)
 {
-    return ((int32_t)(now - then) < 0) ? 0u : (uint32_t)(now - then);
+    const uint32_t diff = now - then;
+    /* `then` at most 1 hour ahead of `now` = clock-read race: age 0. Anything
+     * else is a genuine (possibly very old) age and must not be clamped. */
+    return (diff > 0u - 3600000u) ? 0u : diff;
 }
 
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};

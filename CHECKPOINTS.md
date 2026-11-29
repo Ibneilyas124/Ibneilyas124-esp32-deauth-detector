@@ -12,3 +12,4 @@
 - 29 Nov 2026, 09:39:39 PM  Fix unsigned wrap when last_ms is slightly ahead of now (det_elapsed clamp, 11 sites)
 - 29 Nov 2026, 09:43:17 PM  Actions result for 0a9c612: ci_status exit 0
 - 29 Nov 2026, 09:45:35 PM  Clamp last two elapsed-time subtractions (event duration, status duration)
+- 29 Nov 2026, 09:47:33 PM  Fix det_elapsed: clamp only small future skew (not >24d ages); add elapsed test

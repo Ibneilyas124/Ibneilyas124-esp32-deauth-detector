@@ -16,6 +16,14 @@
 #include <string.h>
 #include <stdlib.h>
 
+/* Elapsed ms from `then` to `now`. The sniffer task can stamp a frame a moment
+ * after the caller read the clock, so `then` may be slightly in the future;
+ * plain unsigned subtraction would wrap to ~49 days. Clamp that to 0. */
+static inline uint32_t det_elapsed(uint32_t now, uint32_t then)
+{
+    return ((int32_t)(now - then) < 0) ? 0u : (uint32_t)(now - then);
+}
+
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 static int ev_new(detector_t *d, uint8_t type, uint8_t ch, uint32_t now_ms)
@@ -152,7 +160,7 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
     if (subtype == 12) d->total_deauth++; else d->total_disassoc++;
 
     det_chan_t *c = &d->ch[ch];
-    if (c->win_cnt == 0 || (uint32_t)(now_ms - c->win_start_ms) > DET_WINDOW_MS) {
+    if (c->win_cnt == 0 || det_elapsed(now_ms, c->win_start_ms) > DET_WINDOW_MS) {
         c->win_start_ms = now_ms;
         c->win_cnt = 0;
     }
@@ -167,12 +175,12 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
     if (memcmp(a2, a3, 6) == 0) {                    /* frame claims to be the AP */
         det_ap_t *ap = ap_find(d, a2);
         if (ap && ap->ch == ch && ap->samples >= DET_AP_MIN_SAMPLES &&   /* leaked frames are weaker: not comparable */
-            (uint32_t)(now_ms - ap->last_ms) <= DET_AP_FRESH_MS) {
+            det_elapsed(now_ms, ap->last_ms) <= DET_AP_FRESH_MS) {
             judged = 1;
             base = ap_base_rssi(ap);
             const int delta = abs((int)rssi - base);
             int seq_odd = 0;
-            if ((uint32_t)(now_ms - ap->last_ms) <= 2000u) {
+            if (det_elapsed(now_ms, ap->last_ms) <= 2000u) {
                 const unsigned sd = ((unsigned)seq - (unsigned)ap->last_seq) & 0xFFFu;
                 seq_odd = sd > DET_SEQ_WINDOW;
             }
@@ -210,7 +218,7 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
 
         det_event_t *e = &d->events[k->ev_idx];
         e->frames         = k->frames;
-        e->duration_ms    = (uint32_t)(now_ms - k->start_ms);
+        e->duration_ms    = det_elapsed(now_ms, k->start_ms);
         e->rssi_min       = k->rssi_min;
         e->rssi_max       = k->rssi_max;
         e->rssi_avg       = (int8_t)(k->rssi_sum / (int32_t)k->stat_frames);
@@ -229,8 +237,8 @@ uint8_t det_needs_refine(const detector_t *d, uint32_t now_ms)
 {
     const det_attack_t *k = &d->atk;
     if (!k->active || k->refined) return 0;
-    if ((uint32_t)(now_ms - k->start_ms) < DET_REFINE_AFTER_MS) return 0;
-    if ((uint32_t)(now_ms - k->last_ms) > 1000u) return 0;   /* attack seems to be fading */
+    if (det_elapsed(now_ms, k->start_ms) < DET_REFINE_AFTER_MS) return 0;
+    if (det_elapsed(now_ms, k->last_ms) > 1000u) return 0;   /* attack seems to be fading */
     return k->channel;
 }
 
@@ -292,7 +300,7 @@ void det_tick(detector_t *d, uint32_t now_ms, uint32_t epoch_s)
 {
     d->epoch_s = epoch_s;
     det_attack_t *k = &d->atk;
-    if (k->active && (uint32_t)(now_ms - k->last_ms) > DET_END_QUIET_MS) {
+    if (k->active && det_elapsed(now_ms, k->last_ms) > DET_END_QUIET_MS) {
         det_event_t *e = &d->events[k->ev_idx];
         e->ongoing     = 0;
         e->duration_ms = (uint32_t)(k->last_ms - k->start_ms);
@@ -301,7 +309,7 @@ void det_tick(detector_t *d, uint32_t now_ms, uint32_t epoch_s)
         d->dirty       = 1;
     }
     for (int i = 0; i < DET_MAX_APS; i++) {
-        if (d->aps[i].used && (uint32_t)(now_ms - d->aps[i].last_ms) > DET_AP_EXPIRE_MS)
+        if (d->aps[i].used && det_elapsed(now_ms, d->aps[i].last_ms) > DET_AP_EXPIRE_MS)
             d->aps[i].used = 0;
     }
 }
@@ -312,7 +320,7 @@ bool det_wants_hold(const detector_t *d, uint8_t ch, uint32_t now_ms)
     if (d->atk.active && d->atk.channel == ch) return true;
     const det_chan_t *c = &d->ch[ch];
     return c->win_cnt >= DET_HOLD_FRAMES &&
-           (uint32_t)(now_ms - c->last_dd_ms) < DET_HOLD_MS;
+           det_elapsed(now_ms, c->last_dd_ms) < DET_HOLD_MS;
 }
 
 void det_sweep_end(detector_t *d, uint32_t now_ms)
@@ -323,7 +331,7 @@ void det_sweep_end(detector_t *d, uint32_t now_ms)
         for (int i = 0; i < DET_MAX_APS; i++) {
             const det_ap_t *a = &d->aps[i];
             if (a->used && a->ch == ch && a->samples >= DET_AP_MIN_SAMPLES &&
-                (uint32_t)(now_ms - a->last_ms) <= DET_JAM_KNOWN_MS) known++;
+                det_elapsed(now_ms, a->last_ms) <= DET_JAM_KNOWN_MS) known++;
         }
         if (known >= DET_JAM_MIN_APS && c->beacons_sweep == 0) {
             if (c->silent_sweeps < 255) c->silent_sweeps++;
@@ -389,7 +397,7 @@ bool det_get_ap_slot(const detector_t *d, int slot, uint32_t now_ms, det_ap_info
     memcpy(out->bssid, a->bssid, 6);
     out->ch    = a->ch;
     out->rssi  = (int8_t)ap_base_rssi(a);
-    out->age_s = (uint32_t)(now_ms - a->last_ms) / 1000u;
+    out->age_s = det_elapsed(now_ms, a->last_ms) / 1000u;
     memcpy(out->ssid, a->ssid, sizeof(out->ssid));
     return true;
 }

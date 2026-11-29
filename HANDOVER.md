@@ -81,7 +81,6 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 
 ## Latest checkpoints (auto-filled by tools/ckpt.sh)
 <!-- CKPT-START -->
-- 28 Nov 2026, 11:54:40 PM  Imported Phase 1+2 source from chat zip, first push, Actions build pending
 - 28 Nov 2026, 11:58:36 PM  Repo is Ibneilyas124-esp32-deauth-detector: remote and scripts updated, first push
 - 29 Nov 2026, 12:01:29 AM  Actions result for 53b1aa3: ci_status exit 1
 - 29 Nov 2026, 12:15:08 AM  Update 1 (v1.1.0) after self-audit: beacon leakage fix, nearby networks, unseen-event LED, default channel; 103 host tests
@@ -93,4 +92,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 09:43:17 PM  Actions result for 0a9c612: ci_status exit 0
 - 29 Nov 2026, 09:45:35 PM  Clamp last two elapsed-time subtractions (event duration, status duration)
 - 29 Nov 2026, 09:47:33 PM  Fix det_elapsed: clamp only small future skew (not >24d ages); add elapsed test
+- 29 Nov 2026, 09:51:49 PM  Actions result for 58db3d8: ci_status exit 0
 <!-- CKPT-END -->

@@ -91,4 +91,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 02:20:01 PM  Update 2 (v1.2.0) second audit: neighbour-channel refine, leakage-safe verdicts, testable hop/maint loops; 123+102 host tests, 38 browser checks
 - 29 Nov 2026, 02:22:29 PM  Actions result for 2f1b4e6: ci_status exit 0
 - 29 Nov 2026, 09:39:39 PM  Fix unsigned wrap when last_ms is slightly ahead of now (det_elapsed clamp, 11 sites)
+- 29 Nov 2026, 09:43:17 PM  Actions result for 0a9c612: ci_status exit 0
 <!-- CKPT-END -->

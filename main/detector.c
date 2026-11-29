@@ -303,7 +303,7 @@ void det_tick(detector_t *d, uint32_t now_ms, uint32_t epoch_s)
     if (k->active && det_elapsed(now_ms, k->last_ms) > DET_END_QUIET_MS) {
         det_event_t *e = &d->events[k->ev_idx];
         e->ongoing     = 0;
-        e->duration_ms = (uint32_t)(k->last_ms - k->start_ms);
+        e->duration_ms = det_elapsed(k->last_ms, k->start_ms);
         k->active      = 0;
         k->rssi_valid  = 0;
         d->dirty       = 1;
@@ -372,7 +372,7 @@ void det_snapshot(const detector_t *d, det_status_t *st)
     st->attack_active   = d->atk.active;
     st->atk_channel     = d->atk.channel;
     st->atk_frames      = d->atk.frames;
-    st->atk_duration_ms = d->atk.active ? (uint32_t)(d->atk.last_ms - d->atk.start_ms) : 0;
+    st->atk_duration_ms = d->atk.active ? det_elapsed(d->atk.last_ms, d->atk.start_ms) : 0;
     st->atk_rssi_valid  = d->atk.active && d->atk.rssi_valid;
     {
         const int v = d->atk.rssi_x8;

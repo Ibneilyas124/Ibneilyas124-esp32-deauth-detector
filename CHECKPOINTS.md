@@ -11,3 +11,4 @@
 - 29 Nov 2026, 02:22:29 PM  Actions result for 2f1b4e6: ci_status exit 0
 - 29 Nov 2026, 09:39:39 PM  Fix unsigned wrap when last_ms is slightly ahead of now (det_elapsed clamp, 11 sites)
 - 29 Nov 2026, 09:43:17 PM  Actions result for 0a9c612: ci_status exit 0
+- 29 Nov 2026, 09:45:35 PM  Clamp last two elapsed-time subtractions (event duration, status duration)

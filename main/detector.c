@@ -159,12 +159,14 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
     if (c->win_cnt < 0xFFFF) c->win_cnt++;
     c->last_dd_ms = now_ms;
     c->total_dd++;
+    c->probe_frames++;
+    c->probe_rssi_sum += rssi;
 
     /* ---- spoof fingerprint: compare with the real AP's beacons --------- */
     int judged = 0, spoof = 0, base = 0;
     if (memcmp(a2, a3, 6) == 0) {                    /* frame claims to be the AP */
         det_ap_t *ap = ap_find(d, a2);
-        if (ap && ap->samples >= DET_AP_MIN_SAMPLES &&
+        if (ap && ap->ch == ch && ap->samples >= DET_AP_MIN_SAMPLES &&   /* leaked frames are weaker: not comparable */
             (uint32_t)(now_ms - ap->last_ms) <= DET_AP_FRESH_MS) {
             judged = 1;
             base = ap_base_rssi(ap);
@@ -221,6 +223,69 @@ int det_on_frame(detector_t *d, const uint8_t *f, int len, int8_t rssi,
         memcpy(e->src, k->src, 6);
     }
     return 1;
+}
+
+uint8_t det_needs_refine(const detector_t *d, uint32_t now_ms)
+{
+    const det_attack_t *k = &d->atk;
+    if (!k->active || k->refined) return 0;
+    if ((uint32_t)(now_ms - k->start_ms) < DET_REFINE_AFTER_MS) return 0;
+    if ((uint32_t)(now_ms - k->last_ms) > 1000u) return 0;   /* attack seems to be fading */
+    return k->channel;
+}
+
+void det_probe_reset(detector_t *d)
+{
+    for (int i = 0; i < DET_MAX_CH; i++) { d->ch[i].probe_frames = 0; d->ch[i].probe_rssi_sum = 0; }
+}
+
+uint8_t det_probe_best(const detector_t *d, uint8_t center)
+{
+    if (center < 1 || center >= DET_MAX_CH) return center;
+    const int lo = center > 2 ? center - 2 : 1;
+    const int hi = center < 11 ? center + 2 : 13;
+    uint32_t maxf = 0;
+    for (int n = lo; n <= hi; n++) if (d->ch[n].probe_frames > maxf) maxf = d->ch[n].probe_frames;
+    if (maxf < DET_REFINE_MIN_FRAMES) return center;           /* not enough evidence */
+    uint32_t need = maxf / 2u;
+    if (need < DET_REFINE_MIN_FRAMES) need = DET_REFINE_MIN_FRAMES;
+    int center_avg = -1000;
+    const int center_ok = d->ch[center].probe_frames >= need;
+    if (center_ok) center_avg = d->ch[center].probe_rssi_sum / (int32_t)d->ch[center].probe_frames;
+    int best_ch = center, best_avg = -1000;
+    for (int n = lo; n <= hi; n++) {
+        if (n == center || d->ch[n].probe_frames < need) continue;
+        const int avg = d->ch[n].probe_rssi_sum / (int32_t)d->ch[n].probe_frames;
+        if (avg > best_avg) { best_avg = avg; best_ch = n; }
+    }
+    if (best_ch == center) return center;
+    if (center_ok && best_avg < center_avg + DET_REFINE_MARGIN_DB) return center;   /* keep centre unless clearly weaker */
+    return (uint8_t)best_ch;
+}
+
+void det_attack_move(detector_t *d, uint8_t new_ch, uint32_t now_ms)
+{
+    det_attack_t *k = &d->atk;
+    if (!k->active) return;
+    k->refined = 1;
+    if (new_ch == k->channel || new_ch < 1 || new_ch >= DET_MAX_CH) return;
+    k->channel     = new_ch;
+    k->last_ms     = now_ms;
+    k->stat_frames = 0;                                        /* RSSI/verdict were measured on the wrong channel */
+    k->rssi_sum    = 0;
+    k->rssi_min    = 0;
+    k->rssi_max    = 0;
+    k->rssi_valid  = 0;
+    k->spoof       = 0;
+    k->checked     = 0;
+    k->ap_rssi     = 0;
+    det_event_t *e = &d->events[k->ev_idx];
+    e->channel        = new_ch;
+    e->rssi_avg = e->rssi_min = e->rssi_max = 0;
+    e->spoof_frames   = 0;
+    e->checked_frames = 0;
+    e->ap_rssi        = 0;
+    d->dirty = 1;
 }
 
 void det_tick(detector_t *d, uint32_t now_ms, uint32_t epoch_s)

@@ -33,6 +33,10 @@ extern "C" {
 #define DET_JAM_KNOWN_MS      120000
 #define DET_JAM_MIN_APS       2
 #define DET_JAM_SILENT_SWEEPS 3
+#define DET_REFINE_AFTER_MS   1500 /* attack must run this long before neighbour channels are probed */
+#define DET_PROBE_DWELL_MS    300  /* listening time per probed channel                     */
+#define DET_REFINE_MIN_FRAMES 3
+#define DET_REFINE_MARGIN_DB  2    /* a neighbour must be this much stronger to win          */
 
 typedef enum {
     DET_EV_DEAUTH      = 1,   /* deauth / disassoc flood                  */
@@ -85,12 +89,15 @@ typedef struct {
     uint8_t  silent_sweeps;
     uint8_t  jam_flagged;
     uint8_t  pad[2];
+    uint32_t probe_frames;   /* deauth/disassoc frames since det_probe_reset()  */
+    int32_t  probe_rssi_sum;
 } det_chan_t;
 
 typedef struct {
     int      active;
     uint8_t  channel;
     uint8_t  flags;
+    uint8_t  refined;        /* neighbour channels already compared            */
     int8_t   rssi_min;
     int8_t   rssi_max;
     int      ev_idx;
@@ -167,6 +174,15 @@ bool     det_get_ap_slot(const detector_t *d, int slot, uint32_t now_ms, det_ap_
 bool     det_get_event(const detector_t *d, int i, det_event_t *out);
 void     det_clear_events(detector_t *d);
 int      det_take_dirty(detector_t *d);
+/*
+ * A strong attacker is also heard on the neighbouring channels (weaker), and deauth frames carry no
+ * channel tag. So after a short while the caller listens on center-2..center+2 for DET_PROBE_DWELL_MS
+ * each and asks which one hears the attack strongest.
+ */
+uint8_t  det_needs_refine(const detector_t *d, uint32_t now_ms);   /* attack channel, or 0 */
+void     det_probe_reset(detector_t *d);
+uint8_t  det_probe_best(const detector_t *d, uint8_t center);
+void     det_attack_move(detector_t *d, uint8_t new_ch, uint32_t now_ms);
 void     det_restore(detector_t *d, const det_event_t *ev, uint16_t head,
                      uint16_t count, uint32_t next_id);
 

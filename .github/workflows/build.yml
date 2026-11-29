@@ -31,6 +31,9 @@ jobs:
             echo "== host unit tests (detector logic, plain C) =="
             gcc -std=c11 -Wall -Wextra -Werror -O1 -I main -o /tmp/test_detector test/test_detector.c main/detector.c
             /tmp/test_detector
+            echo "== host test of the real main.c against fake ESP-IDF calls (hopping, button, LED, HTTP/JSON, NVS) =="
+            gcc -std=gnu11 -Wall -Wextra -O1 -I test/stubs -I test -I main -o /tmp/test_handlers test/test_handlers.c test/host_stubs.c main/detector.c
+            /tmp/test_handlers
             echo "== ESP-IDF build =="
             . "$IDF_PATH/export.sh"
             idf.py build

@@ -16,6 +16,12 @@ open the ESP32 Flash/Erase app, flash it at offset `0x0`. Note: this replaces wh
 - The page shows the live attack signal, nearby networks (tap one to listen on its channel), the log with the name of the
   attacked network, and buttons to copy the report or download a CSV.
 - Press BOOT again, or use the button on the page, to go back to scanning.
+- If the page does not open, switch mobile data off for a moment: some phones send traffic for a WiFi without internet over mobile data.
+
+## Which channel was attacked
+A strong attacker is also heard, weaker, on the channels next to its own, and deauth frames carry no channel tag. So after an attack
+has run for about 1.5 s the detector listens for 0.3 s each on the two channels on either side, keeps the strongest one, and
+corrects the log. Frames that were only heard through a neighbouring channel are never compared with the router's signal.
 
 ## Walking towards the source (fox hunting)
 1. Attack running, board in report mode, dashboard open, pick the attacked channel.
@@ -33,6 +39,9 @@ open the ESP32 Flash/Erase app, flash it at offset `0x0`. Note: this replaces wh
 All thresholds are in `main/detector.h` (alert frames per second, spoof RSSI gap, quiet time, jam sweeps).
 
 ## Build and test
+Three test layers run in every build: unit tests of the detection logic (`test/test_detector.c`), a test that compiles the real
+`main/main.c` against fake ESP-IDF calls and exercises hopping, BOOT button, LED patterns, persistence, every HTTP handler and the
+JSON they return (`test/test_handlers.c`), and the ESP-IDF build itself.
 Push to GitHub. The workflow runs the host unit tests (`test/test_detector.c`), builds with ESP-IDF v5.2.2 and publishes
 `full-flash-0x0.bin` and `build.log` to the `latest` release. Locally on a PC:
 `gcc -std=c11 -Wall -Wextra -I main -o t test/test_detector.c main/detector.c && ./t`

@@ -18,9 +18,10 @@ The same DevKit V1 board that ran the repeater is reflashed for this. Repeater r
 - Times shown to the user use 12-hour AM/PM.
 
 ## Status
-- v1.0.0: first GitHub Actions build was green (user confirmed). Not flashed, not tested on hardware.
-- v1.1.0 (update 1, after a self-audit): source done, 103 host unit tests pass (plus mutation checks), main.c only syntax-checked
-  against stub headers locally. Needs its own green Actions build before flashing. See the checkpoint list at the bottom for the latest state.
+- v1.0.0 and v1.1.0 (update 1): Actions builds were green. Not flashed, not tested on hardware.
+- v1.2.0 (update 2, after a second self-audit): 123 detector unit tests, 102 firmware-level host tests (main.c run against fake ESP-IDF calls,
+  mutation-checked) and 38 browser checks of the dashboard against the JSON the real handlers produce all pass locally. Needs its own
+  green Actions build before flashing. The latest state is in the checkpoint list at the bottom.
 
 ## Architecture
 - main/detector.c, detector.h: all logic, no ESP-IDF calls. Frame parsing (mgmt type, subtype 0xC0 deauth, 0xA0 disassoc, 0x80 beacon),
@@ -33,7 +34,8 @@ The same DevKit V1 board that ran the repeater is reflashed for this. Repeater r
   Endpoints: / , /api/status, /api/events, /api/aps, /api/time, /api/channel, /api/resume, /api/clear.
 - main/index.html: dashboard (live dBm needle + trend, nearby networks with tap-to-select channel, channel picker, log with victim network name,
   copy report, CSV, clear). SSIDs are rendered with textContent / HTML escaping. Phone sends its clock to /api/time.
-- test/test_detector.c: host tests, run in CI before the ESP build.
+- test/test_detector.c: unit tests of detector.c. test/test_handlers.c + host_stubs.c + stubs/: compile the real main.c on a PC against fake ESP-IDF
+  calls (hop_step, maint_once, enter_report/scan, refine_attack_channel, all HTTP handlers, NVS save/restore). Both run in CI before the ESP build.
 - .github/workflows/build.yml: unit tests, idf.py build (espressif/idf:v5.2.2 container), merge to one 4 MB image `full-flash-0x0.bin`,
   publish to release tag `latest` (+ build.log). Docs-only pushes do not trigger it.
 - tools/ckpt.sh: checkpoint + git + Downloads copy. tools/ci_status.sh: waits for the build, downloads firmware, verifies SHA-256.
@@ -42,6 +44,14 @@ The same DevKit V1 board that ran the repeater is reflashed for this. Repeater r
 LED (GPIO2): short heartbeat every 2 s = scanning. Double flash every 2 s = an attack/jam event happened that the user has not looked at yet
 (cleared by opening the log or leaving report mode). Slow even blink = report mode. Fast blink = attack running; blink rate rises with attack
 signal strength (Geiger counter for walking). BOOT button short press: toggle SCAN <-> REPORT.
+
+## Self-audit notes (update 2)
+Found and fixed: (1) a strong attacker is also heard on the neighbouring channels and deauth frames have no channel tag, so the attack could be logged
+one or two channels off, with a weaker RSSI and a wrong "forged" verdict. Now: leaked frames are never judged against the router baseline, and after
+1.5 s of attack the hop task listens 0.3 s each on centre-2..centre+2, keeps the strongest (2 dB hysteresis) and corrects the event (once per attack).
+(2) sniffer callback now never drops a frame whose channel field is odd (falls back to the tuned channel). (3) hop and maintenance loops were refactored
+into hop_step / maint_once so they could be tested. Verified on a PC only: the radio is a simulated model (neighbours hear fewer, weaker frames), real
+RF behaviour is unconfirmed until it runs on the board.
 
 ## Self-audit notes (update 1)
 Found and fixed: (1) beacons heard on a neighbouring channel (leakage) were counted for that channel and averaged into the RSSI baseline.
@@ -56,7 +66,7 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - Jam-suspect also fires when APs are simply switched off. Pure RF noise jamming is only guessed indirectly.
 - While holding on an attacked channel the detector does not scan other channels.
 - Not built: beacon-flood and evil-twin detection, captive portal (Android shows "no internet"), multi-node trilateration.
-- Nothing has run on real hardware yet. Biggest unknown: whether this ESP32 + IDF delivers deauth frames in promiscuous mode (test: counters on the dashboard).
+- Neighbour-channel correction is tested against a simulated radio only. Nothing has run on real hardware yet. Biggest unknown: whether this ESP32 + IDF delivers deauth frames in promiscuous mode (test: counters on the dashboard).
 - Testing against a real attack must only happen on the user's own network and devices.
 
 ## Next steps
@@ -78,4 +88,5 @@ Checked and OK: locking, buffer sizes, bounds checks (ASAN), JSON/HTML escaping 
 - 29 Nov 2026, 12:15:08 AM  Update 1 (v1.1.0) after self-audit: beacon leakage fix, nearby networks, unseen-event LED, default channel; 103 host tests
 - 29 Nov 2026, 12:17:50 AM  Actions result for 5f657f3: ci_status exit 1
 - 29 Nov 2026, 08:25:40 AM  Fixed ci_status.sh (SHA check matched the ls line, now skips tools commits) and build.yml ignores tools/**; build 5f657f3 green, firmware verified, exit 0 [skip ci]
+- 29 Nov 2026, 02:20:01 PM  Update 2 (v1.2.0) second audit: neighbour-channel refine, leakage-safe verdicts, testable hop/maint loops; 123+102 host tests, 38 browser checks
 <!-- CKPT-END -->

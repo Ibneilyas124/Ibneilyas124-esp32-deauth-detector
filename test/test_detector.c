@@ -334,6 +334,68 @@ static void test_default_channel_hint(void)
     CHECK(det_hint_channel(&h, 3) == 6);                           /* attack seen on 6 (flood uses ch 6) */
 }
 
+static void radio(detector_t *d, uint8_t ch, int n, int8_t rssi, uint32_t t0)
+{
+    for (int i = 0; i < n; i++) deauth(d, AP1, AP1, BC, rssi, ch, t0 + (uint32_t)i * 10u, 5, 7);
+}
+
+static void test_neighbour_channel_refine(void)
+{
+    detector_t d; det_init(&d, 1);
+    radio(&d, 5, 12, -75, 1000);                                   /* attack (really on 6) first heard on 5 */
+    CHECK(d.atk.active && d.atk.channel == 5);
+    CHECK(det_needs_refine(&d, 1200) == 0);                        /* too early                             */
+    CHECK(det_needs_refine(&d, 2600) == 0 || d.atk.last_ms + 1000 < 2600); /* quiet for a second: fading     */
+    d.atk.last_ms = 2500;
+    CHECK(det_needs_refine(&d, 2600) == 5);
+    det_probe_reset(&d);
+    radio(&d, 5, 12, -75, 3000); radio(&d, 6, 30, -50, 3400); radio(&d, 7, 10, -78, 3800);
+    radio(&d, 4, 1, -90, 4200);
+    CHECK(det_probe_best(&d, 5) == 6);
+    det_event_t e; CHECK(det_get_event(&d, 0, &e) && e.channel == 5);
+    det_attack_move(&d, 6, 4300);
+    CHECK(d.atk.channel == 6 && d.atk.refined && d.atk.stat_frames == 0 && !d.atk.rssi_valid);
+    CHECK(det_get_event(&d, 0, &e) && e.channel == 6 && e.rssi_avg == 0 && e.checked_frames == 0);
+    CHECK(det_needs_refine(&d, 9999) == 0);                        /* only once per attack                  */
+    CHECK(det_hint_channel(&d, 1) == 6);
+
+    detector_t c; det_init(&c, 1);                                 /* centre already right: stays            */
+    radio(&c, 6, 12, -50, 1000);
+    det_probe_reset(&c);
+    radio(&c, 6, 30, -50, 3000); radio(&c, 5, 9, -70, 3400); radio(&c, 7, 9, -72, 3800);
+    CHECK(det_probe_best(&c, 6) == 6);
+    det_attack_move(&c, 6, 4000);
+    CHECK(c.atk.refined && c.atk.channel == 6 && c.atk.stat_frames > 0);   /* same channel: stats kept        */
+
+    detector_t h; det_init(&h, 1);                                 /* neighbour only 1 dB stronger: hysteresis */
+    det_probe_reset(&h);
+    radio(&h, 6, 20, -60, 3000); radio(&h, 7, 20, -59, 3400);
+    CHECK(det_probe_best(&h, 6) == 6);
+    det_probe_reset(&h);
+    radio(&h, 6, 20, -60, 3000); radio(&h, 7, 20, -50, 3400);
+    CHECK(det_probe_best(&h, 6) == 7);                             /* clearly stronger: wins                */
+
+    detector_t f; det_init(&f, 1);                                 /* too little evidence: unchanged         */
+    det_probe_reset(&f); radio(&f, 7, 2, -40, 3000);
+    CHECK(det_probe_best(&f, 6) == 6);
+    CHECK(det_probe_best(&f, 0) == 0 && det_probe_best(&f, 14) == 14);
+
+    detector_t b; det_init(&b, 1);                                 /* window clipped at the band edges       */
+    det_probe_reset(&b); radio(&b, 2, 10, -70, 3000); radio(&b, 1, 20, -50, 3400); radio(&b, 3, 10, -75, 3800);
+    CHECK(det_probe_best(&b, 2) == 1);
+    det_probe_reset(&b); radio(&b, 12, 10, -75, 3000); radio(&b, 13, 20, -50, 3400);
+    CHECK(det_probe_best(&b, 12) == 13);
+
+    detector_t g; det_init(&g, 1);                                 /* leaked frames are not judged           */
+    baseline(&g, AP1, -50, 6);
+    flood(&g, AP1, AP1, -80, 3000, 12, 600);                       /* flood() uses channel 6: judged         */
+    CHECK(det_get_event(&g, 0, &e) && e.checked_frames > 0);
+    detector_t l; det_init(&l, 1);
+    baseline(&l, AP1, -50, 6);
+    for (int i = 0; i < 12; i++) deauth(&l, AP1, AP1, BC, -80, 5, 600u + (uint32_t)i * 20u, 3000, 7);
+    CHECK(det_get_event(&l, 0, &e) && e.channel == 5 && e.checked_frames == 0 && e.spoof_frames == 0);
+}
+
 int main(void)
 {
     test_frame_types();
@@ -346,6 +408,7 @@ int main(void)
     test_status();
     test_beacon_ies_and_leakage();
     test_default_channel_hint();
+    test_neighbour_channel_refine();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -113,7 +113,8 @@ static void sniffer_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     if (type != WIFI_PKT_MGMT) return;
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
     const int len = (int)pkt->rx_ctrl.sig_len;
-    const uint8_t ch = (uint8_t)pkt->rx_ctrl.channel;
+    uint8_t ch = (uint8_t)pkt->rx_ctrl.channel;
+    if (ch < 1 || ch > 13) ch = (s_mode == MODE_REPORT) ? s_ap_ch : s_cur_ch;   /* never drop frames on a odd channel field */
     const int8_t rssi = (int8_t)pkt->rx_ctrl.rssi;
     const uint32_t now = ms_now();
     portENTER_CRITICAL(&s_mux);
@@ -209,32 +210,78 @@ static void enter_scan(void)
 /* ------------------------------------------------------------------------ */
 /* Tasks                                                                    */
 /* ------------------------------------------------------------------------ */
-static void hop_task(void *arg)
+/* A strong attacker is also heard (weaker) on neighbouring channels and deauth frames carry no channel tag,
+ * so once an attack has run for a moment we listen on centre-2..centre+2 and keep the strongest one. */
+static uint8_t refine_attack_channel(uint8_t center)
 {
-    (void)arg;
-    uint8_t ch = 1;
-    for (;;) {
-        if (s_mode != MODE_SCAN) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
-        esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-        s_cur_ch = ch;
-        const uint32_t t0 = ms_now();
-        for (;;) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-            if (s_mode != MODE_SCAN) break;
-            const uint32_t now = ms_now();
-            portENTER_CRITICAL(&s_mux);
-            const bool held = det_wants_hold(&s_det, ch, now);
-            portEXIT_CRITICAL(&s_mux);
-            if (!held && (uint32_t)(now - t0) >= DWELL_MS) break;
+    const int lo = center > 2 ? center - 2 : 1;
+    const int hi = center < 11 ? center + 2 : 13;
+    portENTER_CRITICAL(&s_mux);
+    det_probe_reset(&s_det);
+    portEXIT_CRITICAL(&s_mux);
+    for (int n = lo; n <= hi; n++) {
+        if (s_mode != MODE_SCAN) return center;
+        esp_wifi_set_channel((uint8_t)n, WIFI_SECOND_CHAN_NONE);
+        s_cur_ch = (uint8_t)n;
+        vTaskDelay(pdMS_TO_TICKS(DET_PROBE_DWELL_MS));
+    }
+    const uint32_t now = ms_now();
+    portENTER_CRITICAL(&s_mux);
+    const uint8_t best = det_probe_best(&s_det, center);
+    det_attack_move(&s_det, best, now);
+    portEXIT_CRITICAL(&s_mux);
+    ESP_LOGI(TAG, "attack channel check: %u -> %u", (unsigned)center, (unsigned)best);
+    return best;
+}
+
+typedef struct {
+    uint8_t  ch;
+    uint32_t t0;
+    bool     tuned;
+} hop_state_t;
+
+/* called every 50 ms */
+static void hop_step(hop_state_t *h)
+{
+    if (s_mode != MODE_SCAN) { h->tuned = false; return; }
+    if (!h->tuned) {
+        esp_wifi_set_channel(h->ch, WIFI_SECOND_CHAN_NONE);
+        s_cur_ch = h->ch;
+        h->t0 = ms_now();
+        h->tuned = true;
+        return;
+    }
+    const uint32_t now = ms_now();
+    portENTER_CRITICAL(&s_mux);
+    const bool held = det_wants_hold(&s_det, h->ch, now);
+    const uint8_t refine = det_needs_refine(&s_det, now);
+    portEXIT_CRITICAL(&s_mux);
+    if (refine != 0 && refine == h->ch) {
+        h->ch = refine_attack_channel(h->ch);
+        if (s_mode == MODE_SCAN) {
+            esp_wifi_set_channel(h->ch, WIFI_SECOND_CHAN_NONE);
+            s_cur_ch = h->ch;
         }
-        if (s_mode != MODE_SCAN) continue;
-        if (++ch > 13) {
-            ch = 1;
-            const uint32_t now = ms_now();
+        return;                                   /* keep holding on the (possibly new) channel */
+    }
+    if (!held && (uint32_t)(now - h->t0) >= DWELL_MS) {
+        if (++h->ch > 13) {
+            h->ch = 1;
             portENTER_CRITICAL(&s_mux);
             det_sweep_end(&s_det, now);
             portEXIT_CRITICAL(&s_mux);
         }
+        h->tuned = false;
+    }
+}
+
+static void hop_task(void *arg)
+{
+    (void)arg;
+    hop_state_t h = { .ch = 1, .t0 = 0, .tuned = false };
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        hop_step(&h);
     }
 }
 
@@ -259,58 +306,69 @@ static int led_level(const det_status_t *st, uint32_t now, bool unseen)
     return (now % period) < on;
 }
 
+typedef struct {
+    uint32_t last_persist;
+    uint32_t btn_since;
+    bool     persist_pending;
+    bool     prev_active;
+    bool     btn_down;
+} maint_state_t;
+
+/* called every 50 ms */
+static void maint_once(maint_state_t *m)
+{
+    const uint32_t now = ms_now();
+    const time_t tt = time(NULL);
+    const uint32_t epoch = (tt > 1700000000) ? (uint32_t)tt : 0u;
+
+    det_status_t st;
+    portENTER_CRITICAL(&s_mux);
+    det_tick(&s_det, now, epoch);
+    if (det_take_dirty(&s_det)) m->persist_pending = true;
+    det_snapshot(&s_det, &st);
+    portEXIT_CRITICAL(&s_mux);
+
+    if (st.attack_active != m->prev_active) {
+        m->prev_active = st.attack_active;
+        if (m->prev_active) ESP_LOGW(TAG, "ATTACK started on channel %u", (unsigned)st.atk_channel);
+        else ESP_LOGI(TAG, "attack ended");
+    }
+
+    /* BOOT button: short press toggles SCAN <-> REPORT */
+    const bool pressed = gpio_get_level(PIN_BOOT) == 0;
+    if (pressed && !m->btn_down) { m->btn_down = true; m->btn_since = now; }
+    if (!pressed && m->btn_down) {
+        m->btn_down = false;
+        if ((uint32_t)(now - m->btn_since) >= 40u && s_req == REQ_NONE)
+            s_req = (s_mode == MODE_REPORT) ? REQ_SCAN : REQ_REPORT;
+    }
+
+    const int req = s_req;
+    if (req != REQ_NONE) {
+        s_req = REQ_NONE;
+        if (req == REQ_REPORT && s_mode == MODE_SCAN) enter_report();
+        else if (req == REQ_SCAN && s_mode == MODE_REPORT) enter_scan();
+    }
+
+    const bool unseen = st.last_event_id > s_seen_id;
+    gpio_set_level(PIN_LED, led_level(&st, now, unseen));
+
+    if (s_force_persist) { s_force_persist = false; m->persist_pending = true; m->last_persist = 0; }
+    if (m->persist_pending && (m->last_persist == 0 || (uint32_t)(now - m->last_persist) >= PERSIST_MIN_MS)) {
+        save_events();
+        m->persist_pending = false;
+        m->last_persist = now ? now : 1u;
+    }
+}
+
 static void maint_task(void *arg)
 {
     (void)arg;
-    uint32_t last_persist = 0;
-    bool persist_pending = false;
-    bool prev_active = false;
-    bool btn_down = false;
-    uint32_t btn_since = 0;
+    maint_state_t m;
+    memset(&m, 0, sizeof(m));
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(50));
-        const uint32_t now = ms_now();
-        const time_t tt = time(NULL);
-        const uint32_t epoch = (tt > 1700000000) ? (uint32_t)tt : 0u;
-
-        det_status_t st;
-        portENTER_CRITICAL(&s_mux);
-        det_tick(&s_det, now, epoch);
-        if (det_take_dirty(&s_det)) persist_pending = true;
-        det_snapshot(&s_det, &st);
-        portEXIT_CRITICAL(&s_mux);
-
-        if (st.attack_active != prev_active) {
-            prev_active = st.attack_active;
-            if (prev_active) ESP_LOGW(TAG, "ATTACK started on channel %u", (unsigned)st.atk_channel);
-            else ESP_LOGI(TAG, "attack ended");
-        }
-
-        /* BOOT button: short press toggles SCAN <-> REPORT */
-        const bool pressed = gpio_get_level(PIN_BOOT) == 0;
-        if (pressed && !btn_down) { btn_down = true; btn_since = now; }
-        if (!pressed && btn_down) {
-            btn_down = false;
-            if ((uint32_t)(now - btn_since) >= 40u && s_req == REQ_NONE)
-                s_req = (s_mode == MODE_REPORT) ? REQ_SCAN : REQ_REPORT;
-        }
-
-        const int req = s_req;
-        if (req != REQ_NONE) {
-            s_req = REQ_NONE;
-            if (req == REQ_REPORT && s_mode == MODE_SCAN) enter_report();
-            else if (req == REQ_SCAN && s_mode == MODE_REPORT) enter_scan();
-        }
-
-        const bool unseen = st.last_event_id > s_seen_id;
-        gpio_set_level(PIN_LED, led_level(&st, now, unseen));
-
-        if (s_force_persist) { s_force_persist = false; persist_pending = true; last_persist = 0; }
-        if (persist_pending && (last_persist == 0 || (uint32_t)(now - last_persist) >= PERSIST_MIN_MS)) {
-            save_events();
-            persist_pending = false;
-            last_persist = now ? now : 1u;
-        }
+        maint_once(&m);
     }
 }
 
@@ -514,7 +572,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     sniffer_start();
 
-    ESP_LOGI(TAG, "Deauth detector v1.1.0 boot #%u. BOOT button = report mode.", (unsigned)s_boot_no);
+    ESP_LOGI(TAG, "Deauth detector v1.2.0 boot #%u. BOOT button = report mode.", (unsigned)s_boot_no);
     xTaskCreate(hop_task, "hop", 3072, NULL, 5, NULL);
     xTaskCreate(maint_task, "maint", 5120, NULL, 4, NULL);
 }
